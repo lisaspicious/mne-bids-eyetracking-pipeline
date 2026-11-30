@@ -343,6 +343,49 @@ def _drop_channels_func(
         raw.drop_channels(cfg.drop_channels, on_missing="warn")
 
 
+def _pick_bipolar_channel(
+    *,
+    ch_name: str,
+    side: Literal["anode", "cathode"],
+    candidates: str | list[str],
+    present_channels: set[str],
+    bad_channels: set[str],
+    subject: str,
+    session: str | None,
+) -> str:
+    """Return the first usable channel from a list of candidates."""
+    if isinstance(candidates, str):
+        candidates = [candidates]
+    if not candidates:
+        raise ValueError(
+            f"Cannot create bipolar channel {ch_name!r}: {side} list is empty."
+        )
+    usable = [c for c in candidates if c in present_channels and c not in bad_channels]
+    if usable:
+        chosen = usable[0]
+        if chosen != candidates[0]:
+            skipped = candidates[: candidates.index(chosen)]
+            msg = (
+                f"    {ch_name}: {side} {candidates[0]!r} not usable, using fallback "
+                f"{chosen!r} (skipped: {', '.join(skipped)})"
+            )
+            logger.info(**gen_log_kwargs(message=msg, subject=subject, session=session))
+        return chosen
+    bad_present = [c for c in candidates if c in present_channels]
+    if bad_present:
+        chosen = bad_present[0]
+        msg = (
+            f"    {ch_name}: all {side} candidates are marked bad, "
+            f"using bad channel {chosen!r}"
+        )
+        logger.warning(**gen_log_kwargs(message=msg, subject=subject, session=session))
+        return chosen
+    raise ValueError(
+        f"Cannot create bipolar channel {ch_name!r}: none of the {side} channels "
+        f"{candidates!r} exist in the data."
+    )
+
+
 def _create_bipolar_channels(
     cfg: SimpleNamespace,
     raw: mne.io.BaseRaw,
@@ -357,7 +400,32 @@ def _create_bipolar_channels(
     if cfg.ch_types == ["eeg"] and cfg.eeg_bipolar_channels:
         msg = "Creating bipolar channels …"
         logger.info(**gen_log_kwargs(message=msg))
-        for ch_name, (anode, cathode) in cfg.eeg_bipolar_channels.items():
+        present_channels = set(raw.ch_names)
+        bad_channels = set(raw.info["bads"])
+        for ch_name, (anodes, cathodes) in cfg.eeg_bipolar_channels.items():
+            anode = _pick_bipolar_channel(
+                ch_name=ch_name,
+                side="anode",
+                candidates=anodes,
+                present_channels=present_channels,
+                bad_channels=bad_channels,
+                subject=subject,
+                session=session,
+            )
+            cathode = _pick_bipolar_channel(
+                ch_name=ch_name,
+                side="cathode",
+                candidates=cathodes,
+                present_channels=present_channels,
+                bad_channels=bad_channels,
+                subject=subject,
+                session=session,
+            )
+            if anode == cathode:
+                raise ValueError(
+                    f"Cannot create bipolar channel {ch_name!r}: anode and cathode "
+                    f"resolve to the same channel {anode!r}."
+                )
             msg = f"    {anode} – {cathode} -> {ch_name}"
             logger.info(**gen_log_kwargs(message=msg))
             mne.set_bipolar_reference(
