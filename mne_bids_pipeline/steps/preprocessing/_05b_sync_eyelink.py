@@ -71,6 +71,34 @@ def _mark_calibration_as_bad(raw, cfg):
     return raw
 
 
+def _get_bids_et_path(
+    *,
+    cfg: SimpleNamespace,
+    subject: str,
+    session: str | None,
+    run: str | None,
+    task: str | None,
+) -> BIDSPath:
+    """Return the path of the left-eye BIDS eye-tracking recording (BEP020).
+
+    BIDS eye-tracking data are stored next to the EEG data and share its
+    entities, e.g. ``sub-01_task-x_recording-eye1_physio.tsv.gz``.
+    """
+    return BIDSPath(
+        subject=subject,
+        session=session,
+        task=task,
+        run=run,
+        acquisition=cfg.acq,
+        recording="eye1",
+        datatype=cfg.datatype,
+        suffix="physio",
+        extension=".tsv.gz",
+        root=cfg.bids_root,
+        check=False,
+    )
+
+
 def get_input_fnames_sync_eyelink(
     *,
     cfg: SimpleNamespace,
@@ -117,6 +145,16 @@ def get_input_fnames_sync_eyelink(
 
     key = f"raw_run-{run}"
     in_files[key] = bids_basename.copy().update(processing=cfg.processing, suffix="raw")
+
+    # Prefer BIDS eye-tracking data (BEP020) stored next to the EEG data
+    bids_et_path = _get_bids_et_path(
+        cfg=cfg, subject=subject, session=session, run=run, task=task
+    )
+    if os.path.isfile(bids_et_path):
+        msg = f"Found BIDS eye-tracking file: {bids_et_path.basename}"
+        logger.info(**gen_log_kwargs(message=msg))
+        in_files[f"et_run-{run}"] = bids_et_path
+        return in_files
 
     if cfg.et_has_run:
         et_bids_basename.update(run=run)
