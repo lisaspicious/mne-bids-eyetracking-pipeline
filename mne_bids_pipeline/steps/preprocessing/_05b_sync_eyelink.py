@@ -254,14 +254,28 @@ def sync_eyelink(
 
     # NEU
     if et_fname.suffix == "physio":
-        from mne_bids.physio import read_raw_bids_eyetrack
+        from mne_bids import read_raw_bids
 
         logger.info(
             **gen_log_kwargs(
                 message="Reading BIDS eye-tracking data using MNE-BIDS."
             )
         )
-        raw_et = read_raw_bids_eyetrack(et_fname)
+        raw_et = read_raw_bids(et_fname, verbose=False)
+        # Keep only eye-tracking physioevents; events from the EEG events.tsv
+        # (also attached by mne-bids) have no channel names
+        keep = [k for k, chs in enumerate(raw_et.annotations.ch_names) if len(chs)]
+        raw_et.set_annotations(raw_et.annotations[keep])
+
+        # mne-bids stores the SMI message text in extras; the sync regex
+        # matches on descriptions, so use the message text as description
+        ann = raw_et.annotations
+        raw_et.annotations.description = np.array(
+            [
+                ex.get("message", d) if d == "message" else d
+                for d, ex in zip(ann.description, ann.extras)
+            ]
+        )
     else: 
         et_format = et_fname.extension
         if et_format == ".edf":
