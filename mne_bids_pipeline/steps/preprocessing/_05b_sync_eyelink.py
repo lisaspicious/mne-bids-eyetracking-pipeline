@@ -252,25 +252,58 @@ def sync_eyelink(
     logger.info(**gen_log_kwargs(message=msg))
     raw = mne.io.read_raw_fif(raw_fname, preload=True)
 
-    et_format = et_fname.extension
+    # NEU
+    if et_fname.suffix == "physio":
+        from mne_bids.physio import read_raw_bids_eyetrack
 
-    if not et_format == ".asc":
-        assert et_format == ".edf", (
-            "ET file is neither an `.asc` nor an `.edf`. This should not have happened."
-        )
         logger.info(
             **gen_log_kwargs(
-                message=f"Converting {et_fname} file to `.asc` using edf2asc."
+                message="Reading BIDS eye-tracking data using MNE-BIDS."
             )
         )
-        import subprocess
+        raw_et = read_raw_bids_eyetrack(et_fname)
+    else: 
+        et_format = et_fname.extension
+        if et_format == ".edf":
+            logger.info(
+                **gen_log_kwargs(
+                    message=f"Converting {et_fname} file to `.asc` using edf2asc."
+                )
+            )
+            import subprocess
 
-        subprocess.run(["edf2asc", et_fname])  # TODO: Still needs to be tested
-        et_fname.update(extension=".asc")
+            subprocess.run(["edf2asc", et_fname], check=True)
+            et_fname.update(extension=".asc")
 
-    raw_et = mne.io.read_raw_eyelink(
-        et_fname, find_overlaps=False
-    )  # TODO: Make find_overlaps optional
+        assert et_fname.extension == ".asc", (
+            "ET file is neither an `.asc`, `.edf` nor a BIDS `.tsv.gz` file."
+        )
+
+        raw_et = mne.io.read_raw_eyelink(
+                et_fname, find_overlaps=False
+            )  # TODO: Make find_overlaps optional
+
+    # ALT
+    # et_format = et_fname.extension
+
+    # if not et_format == ".asc":
+    #     assert et_format == ".edf", (
+    #         "ET file is neither an `.asc` nor an `.edf`. This should not have happened."
+    #     )
+    #     logger.info(
+    #         **gen_log_kwargs(
+    #             message=f"Converting {et_fname} file to `.asc` using edf2asc."
+    #         )
+    #     )
+    #     import subprocess
+
+    #     subprocess.run(["edf2asc", et_fname])  # TODO: Still needs to be tested
+    #     et_fname.update(extension=".asc")
+
+    # BESAGTE ZEILE 
+    # raw_et = mne.io.read_raw_eyelink(
+    #     et_fname, find_overlaps=False
+    # )  # TODO: Make find_overlaps optional
 
     # If the user did not specify a regular expression for the eye-tracking sync events, it is assumed that it's
     # identical to the regex for the EEG sync events
