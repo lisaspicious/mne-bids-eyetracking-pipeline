@@ -154,6 +154,17 @@ def get_input_fnames_sync_eyelink(
         msg = f"Found BIDS eye-tracking file: {bids_et_path.basename}"
         logger.info(**gen_log_kwargs(message=msg))
         in_files[f"et_run-{run}"] = bids_et_path
+        # read_raw_bids also reads the sidecars, the second eye and the
+        # physioevents; list them so that the cache notices when they change.
+        for recording in ("eye1", "eye2"):
+            for suffix in ("physio", "physioevents"):
+                for extension in (".tsv.gz", ".json"):
+                    path = bids_et_path.copy().update(
+                        recording=recording, suffix=suffix, extension=extension
+                    )
+                    key = f"et_{recording}_{suffix}{extension}_run-{run}"
+                    if path != bids_et_path and os.path.isfile(path):
+                        in_files[key] = path
         return in_files
 
     if cfg.et_has_run:
@@ -191,7 +202,9 @@ def get_input_fnames_sync_eyelink(
                         )
                     )
                     raise FileNotFoundError(
-                        f"For run {run}, could neither find .asc or .edf eye-tracking file. Please double-check the file names."
+                        f"For run {run}, could not find a BIDS eye-tracking file "
+                        f"({bids_et_path.basename}) nor an .asc/.edf file. "
+                        "Please double-check the file names."
                     )
 
     key = f"et_run-{run}"
@@ -244,33 +257,63 @@ def sync_eyelink(
         exist_ok=True, parents=True
     )  # TODO: Check whether the parameter settings make sense or if there is a danger that something could be accidentally overwritten
 
-    out_files["eyelink_et_events"] = et_fname.copy().update(
-        root=cfg.deriv_root, suffix="et_events", extension=".tsv"
-    )
+    # The extra events table is only written for EyeLink files; for BIDS
+    # eye-tracking data, fixations/saccades/blinks are already available as
+    # annotations (from *_physioevents.tsv.gz).
+    write_et_events = et_fname.suffix != "physio"
+    if write_et_events:
+        out_files["eyelink_et_events"] = et_fname.copy().update(
+            root=cfg.deriv_root, suffix="et_events", extension=".tsv"
+        )
 
     msg = f"Syncing Eyelink ({et_fname.basename}) and EEG data ({raw_fname.basename})."
     logger.info(**gen_log_kwargs(message=msg))
     raw = mne.io.read_raw_fif(raw_fname, preload=True)
 
-    et_format = et_fname.extension
+    # Using MNE-BIDS reader for eyetracking data if possible
+    if et_fname.suffix == "physio":
+        from mne_bids import read_raw_bids
 
-    if not et_format == ".asc":
-        assert et_format == ".edf", (
-            "ET file is neither an `.asc` nor an `.edf`. This should not have happened."
-        )
         logger.info(
-            **gen_log_kwargs(
-                message=f"Converting {et_fname} file to `.asc` using edf2asc."
-            )
+            **gen_log_kwargs(message="Reading BIDS eye-tracking data using MNE-BIDS.")
         )
-        import subprocess
+        raw_et = read_raw_bids(et_fname, verbose=False)
+        # Keep only eye-tracking physioevents; events from the EEG
+        # events.tsv (also attached by mne-bids) have no channel names
+        keep = [k for k, chs in enumerate(raw_et.annotations.ch_names) if len(chs)]
+        raw_et.set_annotations(raw_et.annotations[keep])
 
-        subprocess.run(["edf2asc", et_fname])  # TODO: Still needs to be tested
-        et_fname.update(extension=".asc")
+        # mne-bids stores the SMI message text in extras; the sync regex matches
+        # on descriptions, so use the message text as description
+        ann = raw_et.annotations
+        raw_et.annotations.description = np.array(
+            [
+                ex.get("message", d) if d == "message" else d
+                for d, ex in zip(ann.description, ann.extras)
+            ]
+        )
+    else:
+        et_format = et_fname.extension
+        if et_format == ".edf":
+            logger.info(
+                **gen_log_kwargs(
+                    message=f"Converting {et_fname} file to `.asc` using edf2asc."
+                )
+            )
+            import subprocess
 
-    raw_et = mne.io.read_raw_eyelink(
-        et_fname, find_overlaps=False
-    )  # TODO: Make find_overlaps optional
+            subprocess.run(
+                ["edf2asc", et_fname], check=True
+            )  # TODO: Still needs to be tested
+            et_fname.update(extension=".asc")
+
+        assert et_fname.extension == ".asc", (
+            "ET file is neither an `.asc`, `.edf` nor a BIDS `.tsv.gz` file."
+        )
+
+        raw_et = mne.io.read_raw_eyelink(
+            et_fname, find_overlaps=False
+        )  # TODO: Make find_overlaps optional
 
     # If the user did not specify a regular expression for the eye-tracking sync events, it is assumed that it's
     # identical to the regex for the EEG sync events
@@ -310,6 +353,13 @@ def sync_eyelink(
         )
 
     # mne.preprocessing.eyetracking.interpolate_blinks(raw_et, buffer=(0.05, 0.05), interpolate_gaze=True)
+
+    # realign_raw crops the data; without a measurement date the annotations
+    # are not shifted along and end up misaligned or are dropped. Use MNE's
+    # default anonymization date (2000-01-01) if none is set.
+    if raw.info["meas_date"] is None:
+        raw.set_meas_date(946684800)
+    raw_et.set_meas_date(raw.info["meas_date"])
 
     # Align the data
     mne.preprocessing.realign_raw(raw, raw_et, sync_times, et_sync_times)
@@ -362,58 +412,59 @@ def sync_eyelink(
         out_files, "eyelink_eeg"
     )  # TODO: Find out if we need to add this or not
 
-    # Extract and concatenate eye-tracking event data frames
-    et_dfs = raw_et._raw_extras[0]["dfs"]
-    df_list = []  # List to collect extracted data frames before concatenation
+    if write_et_events:
+        # Extract and concatenate eye-tracking event data frames
+        et_dfs = raw_et._raw_extras[0]["dfs"]
+        df_list = []  # List to collect extracted data frames before concatenation
 
-    # Extract fixations, saccades and blinks data frames
-    for df_name, trial_type in zip(
-        ["fixations", "saccades", "blinks"], ["fixation", "saccade", "blink"]
-    ):
-        df = et_dfs[df_name]
-        df["trial_type"] = trial_type
-        df_list.append(df)
+        # Extract fixations, saccades and blinks data frames
+        for df_name, trial_type in zip(
+            ["fixations", "saccades", "blinks"], ["fixation", "saccade", "blink"]
+        ):
+            df = et_dfs[df_name]
+            df["trial_type"] = trial_type
+            df_list.append(df)
 
-    et_combined_df = pd.concat(df_list, ignore_index=True)
-    et_combined_df.rename(columns={"time": "onset"}, inplace=True)
-    et_combined_df.sort_values(by="onset", inplace=True, ignore_index=True)
-    et_combined_df = et_combined_df[  # Adapt column order
-        [
-            "onset",  # needs to be first (BIDS convention)
-            "duration",
-            "end_time",
-            "trial_type",
-            "eye",
-            "fix_avg_x",
-            "fix_avg_y",
-            "fix_avg_pupil_size",
-            "sacc_start_x",
-            "sacc_start_y",
-            "sacc_end_x",
-            "sacc_end_y",
-            "sacc_visual_angle",
-            "peak_velocity",
+        et_combined_df = pd.concat(df_list, ignore_index=True)
+        et_combined_df.rename(columns={"time": "onset"}, inplace=True)
+        et_combined_df.sort_values(by="onset", inplace=True, ignore_index=True)
+        et_combined_df = et_combined_df[  # Adapt column order
+            [
+                "onset",  # needs to be first (BIDS convention)
+                "duration",
+                "end_time",
+                "trial_type",
+                "eye",
+                "fix_avg_x",
+                "fix_avg_y",
+                "fix_avg_pupil_size",
+                "sacc_start_x",
+                "sacc_start_y",
+                "sacc_end_x",
+                "sacc_end_y",
+                "sacc_visual_angle",
+                "peak_velocity",
+            ]
         ]
-    ]
 
-    # Synchronize eye-tracking events with EEG data
+        # Synchronize eye-tracking events with EEG data
 
-    # Recalculate regression coefficients (because the realign_raw function does not output them)
-    # Code snippet from `mne.preprocessing.realign_raw` function:
-    # https://github.com/mne-tools/mne-python/blob/b44c46ae7f9b6ffc5318b5d64f12906c1f2d875c/mne/preprocessing/realign.py#L69-L71
-    poly = Polynomial.fit(x=et_sync_times, y=sync_times, deg=1)
-    converted = poly.convert(domain=(-1, 1))
-    [zero_ord, first_ord] = converted.coef
-    # print(zero_ord, first_ord)
+        # Recalculate regression coefficients (because the realign_raw function does not output them)
+        # Code snippet from `mne.preprocessing.realign_raw` function:
+        # https://github.com/mne-tools/mne-python/blob/b44c46ae7f9b6ffc5318b5d64f12906c1f2d875c/mne/preprocessing/realign.py#L69-L71
+        poly = Polynomial.fit(x=et_sync_times, y=sync_times, deg=1)
+        converted = poly.convert(domain=(-1, 1))
+        [zero_ord, first_ord] = converted.coef
+        # print(zero_ord, first_ord)
 
-    # Synchronize time stamps of ET events
-    et_combined_df["onset"] = et_combined_df["onset"] * first_ord + zero_ord
-    et_combined_df["end_time"] = et_combined_df["end_time"] * first_ord + zero_ord
-    # TODO: To be super correct, we would need to recalculate duration column as well - but typically the slope is so close to "1" that this would typically result in <1ms differences
+        # Synchronize time stamps of ET events
+        et_combined_df["onset"] = et_combined_df["onset"] * first_ord + zero_ord
+        et_combined_df["end_time"] = et_combined_df["end_time"] * first_ord + zero_ord
+        # TODO: To be super correct, we would need to recalculate duration column as well - but typically the slope is so close to "1" that this would typically result in <1ms differences
 
-    msg = "Saving synced eye-tracking events to disk."
-    logger.info(**gen_log_kwargs(message=msg))
-    et_combined_df.to_csv(out_files["eyelink_et_events"], sep="\t", index=False)
+        msg = "Saving synced eye-tracking events to disk."
+        logger.info(**gen_log_kwargs(message=msg))
+        et_combined_df.to_csv(out_files["eyelink_et_events"], sep="\t", index=False)
 
     # Add to report
     fig, axes = plt.subplots(2, 2, figsize=(19.2, 19.2))
