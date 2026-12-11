@@ -208,11 +208,18 @@ def get_input_fnames_sync_eyelink(
                             message=f"Also didn't find {et_bids_basename} file, one of both needs to exist for ET sync."
                         )
                     )
-                    raise FileNotFoundError(
-                        f"For run {run}, could not find a BIDS eye-tracking file "
-                        f"({bids_et_path.basename}) nor an .asc/.edf file. "
-                        "Please double-check the file names."
+                    if cfg.sync_eyelink_missing_et == "raise":
+                        raise FileNotFoundError(
+                            f"For run {run}, could not find a BIDS eye-tracking "
+                            f"file ({bids_et_path.basename}) nor an .asc/.edf "
+                            "file. Please double-check the file names."
+                        )
+                    msg = (
+                        f"No eye-tracking file found for run {run}; the EEG "
+                        "data will be passed on without eye-tracking channels."
                     )
+                    logger.warning(**gen_log_kwargs(message=msg))
+                    return in_files
 
     key = f"et_run-{run}"
     in_files[key] = et_bids_basename
@@ -238,10 +245,7 @@ def sync_eyelink(
     from scipy.signal import correlate
 
     raw_fname = in_files.pop(f"raw_run-{run}")
-    et_fname = in_files.pop(f"et_run-{run}")
-    logger.info(
-        **gen_log_kwargs(message=f"Found the following eye-tracking files: {et_fname}")
-    )
+    et_fname = in_files.pop(f"et_run-{run}", None)
     out_files = dict()
     bids_basename = raw_fname.copy().update(
         processing=None, split=None
@@ -250,6 +254,26 @@ def sync_eyelink(
         processing="eyelink", suffix="raw"
     )
     del bids_basename
+
+    if et_fname is None:
+        # No eye-tracking data for this run (sync_eyelink_missing_et="skip"):
+        # pass the EEG data on unchanged, because the following steps read
+        # the *_proc-eyelink_raw.fif file.
+        msg = "Saving EEG data without eye-tracking channels."
+        logger.info(**gen_log_kwargs(message=msg))
+        raw = mne.io.read_raw_fif(raw_fname, preload=True)
+        raw.save(
+            out_files["eyelink_eeg"],
+            overwrite=True,
+            split_naming="bids",
+            split_size=cfg._raw_split_size,
+        )
+        _update_for_splits(out_files, "eyelink_eeg")
+        return _prep_out_files(exec_params=exec_params, out_files=out_files)
+
+    logger.info(
+        **gen_log_kwargs(message=f"Found the following eye-tracking files: {et_fname}")
+    )
 
     # Ideally, this would be done in one of the previous steps where all folders are created (in `_01_init_derivatives_dir.py`).
     logger.info(
@@ -645,6 +669,7 @@ def get_config(
         sync_eventtype_regex=config.sync_eventtype_regex,
         sync_eventtype_regex_et=config.sync_eventtype_regex_et,
         sync_eventtype_regex_fullmatch=config.sync_eventtype_regex_fullmatch,
+        sync_eyelink_missing_et=config.sync_eyelink_missing_et,
         sync_heog_ch=config.sync_heog_ch,
         sync_et_ch=config.sync_et_ch,
         sync_heog_highpass=config.sync_heog_highpass,

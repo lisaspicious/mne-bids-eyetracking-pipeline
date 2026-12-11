@@ -1459,6 +1459,15 @@ sync_eyelink: bool = False
 Carry out eyelink syncing if True
 """
 
+sync_eyelink_missing_et: Literal["raise", "skip"] = "raise"
+"""
+What to do if no eye-tracking file is found for a run while
+[`sync_eyelink`][mne_bids_pipeline._config.sync_eyelink] is `True`.
+`"raise"` stops with an error. `"skip"` logs a warning and passes the EEG data
+on unchanged (without eye-tracking channels), so that later steps can still
+process this run.
+"""
+
 remove_blink_saccades: bool = True
 """
 Currently not implemented
