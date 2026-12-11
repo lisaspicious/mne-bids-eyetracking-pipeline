@@ -20,6 +20,13 @@ from ..._report import _open_report
 from ..._run import _prep_out_files, _update_for_splits, failsafe_run, save_logs
 
 
+def _is_sync_event(pattern: str, description: str, *, fullmatch: bool) -> bool:
+    """Check whether an annotation description is a sync event."""
+    if fullmatch:
+        return re.fullmatch(pattern, description) is not None
+    return re.search(pattern, description) is not None
+
+
 def _check_HEOG_ET_vars(cfg):
     # helper function for sorting out heog and et channels
     bipolar = False
@@ -323,12 +330,20 @@ def sync_eyelink(
     et_sync_times = [
         annotation["onset"]
         for annotation in raw_et.annotations
-        if re.search(cfg.sync_eventtype_regex_et, annotation["description"])
+        if _is_sync_event(
+            cfg.sync_eventtype_regex_et,
+            annotation["description"],
+            fullmatch=cfg.sync_eventtype_regex_fullmatch,
+        )
     ]
     sync_times = [
         annotation["onset"]
         for annotation in raw.annotations
-        if re.search(cfg.sync_eventtype_regex, annotation["description"])
+        if _is_sync_event(
+            cfg.sync_eventtype_regex,
+            annotation["description"],
+            fullmatch=cfg.sync_eventtype_regex_fullmatch,
+        )
     ]
     assert len(et_sync_times) == len(sync_times), (
         f"Detected eyetracking and EEG sync events were not of equal size ({len(et_sync_times)} vs {len(sync_times)}). Adjust your regular expressions via 'sync_eventtype_regex_et' and 'sync_eventtype_regex' accordingly"
@@ -541,12 +556,22 @@ def sync_eyelink(
     raw_onsets = [
         annot["onset"]
         for annot in raw.annotations
-        if re.match("^(?!.*ET_)" + cfg.sync_eventtype_regex, annot["description"])
+        if not annot["description"].startswith("ET_")
+        and _is_sync_event(
+            cfg.sync_eventtype_regex,
+            annot["description"],
+            fullmatch=cfg.sync_eventtype_regex_fullmatch,
+        )
     ]
     et_onsets = [
         annot["onset"]
         for annot in raw.annotations
-        if re.match("ET_" + cfg.sync_eventtype_regex_et, annot["description"])
+        if annot["description"].startswith("ET_")
+        and _is_sync_event(
+            cfg.sync_eventtype_regex_et,
+            annot["description"][3:],  # strip the "ET_" prefix
+            fullmatch=cfg.sync_eventtype_regex_fullmatch,
+        )
     ]
 
     if len(raw_onsets) != len(et_onsets):
@@ -619,6 +644,7 @@ def get_config(
         et_has_task=config.et_has_task,
         sync_eventtype_regex=config.sync_eventtype_regex,
         sync_eventtype_regex_et=config.sync_eventtype_regex_et,
+        sync_eventtype_regex_fullmatch=config.sync_eventtype_regex_fullmatch,
         sync_heog_ch=config.sync_heog_ch,
         sync_et_ch=config.sync_et_ch,
         sync_heog_highpass=config.sync_heog_highpass,

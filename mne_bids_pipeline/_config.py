@@ -1505,6 +1505,21 @@ Regular expression which will be used to select events in the eye-tracking file 
     sync_eventtype_regex_et = ".*_grab_that" # select all events with some text, immediately followed by "_grab_that"
     ```
 """
+
+sync_eventtype_regex_fullmatch: bool = False
+"""
+Whether [`sync_eventtype_regex`][mne_bids_pipeline._config.sync_eventtype_regex]
+and [`sync_eventtype_regex_et`][mne_bids_pipeline._config.sync_eventtype_regex_et]
+must match the complete event description (`re.fullmatch`) instead of any part
+of it (`re.search`). With `False`, a pattern like `"81"` also selects `"810"`.
+
+???+ example "Example"
+    ```python
+    sync_eventtype_regex_et = r"# Message: (?:81|82)"
+    sync_eventtype_regex_fullmatch = True  # does not select "# Message: 810"
+    ```
+"""
+
 sync_heog_ch: tuple[str, str] | str | None = None
 """
 The HEOG channel(s) to use for assessing synchronisation by means of cross correlation
