@@ -1,3 +1,4 @@
+import json
 import os.path
 import re
 from types import SimpleNamespace
@@ -48,6 +49,90 @@ def _fit_gauss_to_xcorr(lags, corr, half_window):
         _gaussian, lags[fit_mask], corr[fit_mask] - baseline, p0=p0
     )[0]
     return abs(amplitude), mu, abs(sigma), baseline
+
+
+def _interp_nans(data):
+    """Linearly interpolate NaNs in each row, e.g. blinks in gaze data."""
+    out = np.array(data, dtype=float)
+    idx = np.arange(out.shape[-1])
+    for row in out:
+        nan = np.isnan(row)
+        if nan.any() and not nan.all():
+            row[nan] = np.interp(idx[nan], idx[~nan], row[~nan])
+    return out
+
+
+def _estimate_et_latency(heog, gaze, sfreq, *, max_lag=0.3, h_freq=20.0):
+    """Estimate how much the HEOG lags behind the gaze signal (in seconds)."""
+    from scipy.signal import correlate
+
+    n = min(len(heog), len(gaze))
+    velocities = []
+    for signal in (heog[:n], gaze[:n]):
+        signal = mne.filter.filter_data(
+            np.asarray(signal, dtype=float), sfreq, None, h_freq, verbose="error"
+        )
+        velocity = np.diff(signal)
+        velocities.append((velocity - velocity.mean()) / velocity.std())
+    v_heog, v_gaze = velocities
+    # positive lag = HEOG later than gaze = eye-tracking data too early
+    corr = correlate(v_heog, v_gaze, mode="full", method="fft") / len(v_heog)
+    lags = np.arange(-len(v_gaze) + 1, len(v_heog))
+    keep = np.abs(lags) <= round(max_lag * sfreq)
+    lags, corr = lags[keep], corr[keep]
+    best = np.argmax(np.abs(corr))
+    return float(lags[best] / sfreq), float(abs(corr[best]))
+
+
+def _estimate_run_latency(cfg, raw, raw_et, sync_times, et_sync_times):
+    """Estimate the eye-tracking latency of one run and check its quality."""
+    heog_ch, et_ch, bipolar = _check_HEOG_ET_vars(cfg)
+    # Work on copies with only HEOG and gaze; the original data are aligned
+    # later with the chosen latency.
+    if bipolar:
+        heog_raw = mne.set_bipolar_reference(
+            raw.copy().pick(list(cfg.sync_heog_ch)),
+            *cfg.sync_heog_ch,
+            ch_name=heog_ch,
+        )
+    else:
+        heog_raw = raw.copy().pick([heog_ch])
+    gaze_raw = raw_et.copy().pick(et_ch)
+    # bridge blinks (NaN) so they do not show up as huge gaze velocities
+    gaze_raw.apply_function(lambda x: _interp_nans(x[np.newaxis])[0], picks="all")
+    mne.preprocessing.realign_raw(
+        heog_raw, gaze_raw, sync_times, et_sync_times, verbose="error"
+    )
+    sfreq = heog_raw.info["sfreq"]
+    heog = heog_raw.get_data(picks=[heog_ch])[0]
+    gaze = np.nanmean(gaze_raw.get_data(picks="all"), axis=0)  # mean of both eyes
+
+    latency, r = _estimate_et_latency(heog, gaze, sfreq)
+    half = min(len(heog), len(gaze)) // 2
+    latency_1, _ = _estimate_et_latency(heog[:half], gaze[:half], sfreq)
+    latency_2, _ = _estimate_et_latency(heog[half:], gaze[half:], sfreq)
+    split_diff = abs(latency_1 - latency_2)
+
+    # written as "not ... >=" so that NaN values also fail the checks
+    reasons = []
+    if not r >= cfg.sync_et_latency_min_r:
+        reasons.append(f"r = {r:.2f} < {cfg.sync_et_latency_min_r}")
+    if not split_diff <= cfg.sync_et_latency_max_split_diff:
+        reasons.append(f"halves differ by {split_diff * 1000:.0f} ms")
+    low, high = cfg.sync_et_latency_range
+    if not low <= latency <= high:
+        reasons.append(
+            f"{latency * 1000:.0f} ms outside {low * 1000:.0f}-{high * 1000:.0f} ms"
+        )
+    return dict(
+        latency=latency,
+        r=r,
+        latency_first_half=latency_1,
+        latency_second_half=latency_2,
+        split_diff=split_diff,
+        passed=not reasons,
+        reasons=reasons,
+    )
 
 
 def _check_HEOG_ET_vars(cfg):
@@ -401,6 +486,53 @@ def sync_eyelink(
     # logger.info(**gen_log_kwargs(message=f"{et_sync_times}"))
     # logger.info(**gen_log_kwargs(message=f"{sync_times}"))
 
+    # Choose the eye-tracking latency: the fixed value from the config or,
+    # with sync_et_latency_estimate="apply", the estimate for this run if it
+    # passes all checks.
+    latency = cfg.sync_et_latency
+    latency_msg = None
+    if cfg.sync_et_latency_estimate != "off":
+        if cfg.sync_heog_ch is None or cfg.sync_et_ch is None:
+            msg = "Cannot estimate the eye-tracking latency without HEOG/ET channels."
+            logger.warning(**gen_log_kwargs(message=msg))
+        else:
+            latency_info = _estimate_run_latency(
+                cfg, raw, raw_et, sync_times, et_sync_times
+            )
+            use_estimate = (
+                cfg.sync_et_latency_estimate == "apply" and latency_info["passed"]
+            )
+            if use_estimate:
+                latency = latency_info["latency"]
+            status = "used" if use_estimate else "not used"
+            if latency_info["reasons"]:
+                status += f" ({'; '.join(latency_info['reasons'])})"
+            latency_msg = (
+                "Estimated eye-tracking latency: "
+                f"{latency_info['latency'] * 1000:.1f} ms "
+                f"(r = {latency_info['r']:.2f}, halves "
+                f"{latency_info['latency_first_half'] * 1000:.1f} / "
+                f"{latency_info['latency_second_half'] * 1000:.1f} ms), {status}."
+            )
+            logger.info(**gen_log_kwargs(message=latency_msg))
+            # save all values, so the thresholds can be chosen later
+            latency_info.update(
+                subject=subject,
+                session=session,
+                task=task,
+                run=run,
+                mode=cfg.sync_et_latency_estimate,
+                fixed_latency=cfg.sync_et_latency,
+                applied_latency=latency,
+            )
+            out_files["et_latency"] = (
+                out_files["eyelink_eeg"]
+                .copy()
+                .update(suffix="etlatency", extension=".json", check=False)
+            )
+            with open(out_files["et_latency"].fpath, "w") as fid:
+                json.dump(latency_info, fid, indent=2)
+
     # Check whether the eye-tracking data contains nan values. If yes replace them with zeros.
     if np.isnan(raw_et.get_data()).any():
         # Set all nan values in the eye-tracking data to 0 (to make resampling possible)
@@ -423,16 +555,15 @@ def sync_eyelink(
         raw.set_meas_date(946684800)
     raw_et.set_meas_date(raw.info["meas_date"])
 
-    # Align the data. A constant eye-tracking latency is corrected by shifting
-    # the EEG target times, so the eye-tracking data end up `sync_et_latency`
-    # seconds later.
-    if cfg.sync_et_latency:
-        msg = f"Shifting eye-tracking data by {cfg.sync_et_latency * 1000:.1f} ms."
+    # Align the data. The eye-tracking latency is corrected by shifting the
+    # EEG target times, so the eye-tracking data end up `latency` seconds later.
+    if latency:
+        msg = f"Shifting eye-tracking data by {latency * 1000:.1f} ms."
         logger.info(**gen_log_kwargs(message=msg))
     mne.preprocessing.realign_raw(
         raw,
         raw_et,
-        np.asarray(sync_times) + cfg.sync_et_latency,
+        np.asarray(sync_times) + latency,
         et_sync_times,
     )
 
@@ -548,11 +679,10 @@ def sync_eyelink(
         "The `realign_raw` function from MNE was used to align an Eyelink `asc` file to the M/EEG file."
         "The Eyelink-data was added as annotations and appended as new channels."
     )
-    if cfg.sync_et_latency:
-        caption += (
-            f"\nThe eye-tracking data were shifted by "
-            f"{cfg.sync_et_latency * 1000:.1f} ms (sync_et_latency)."
-        )
+    if latency:
+        caption += f"\nThe eye-tracking data were shifted by {latency * 1000:.1f} ms."
+    if latency_msg is not None:
+        caption += f"\n{latency_msg}"
     if cfg.sync_heog_ch is None or cfg.sync_et_ch is None:
         # we need both an HEOG channel and ET channel specified to do cross-correlation
         msg = "HEOG and/or ET channel not specified; cannot produce cross-correlation for report."
@@ -731,6 +861,10 @@ def get_config(
         sync_eventtype_regex_fullmatch=config.sync_eventtype_regex_fullmatch,
         sync_eyelink_missing_et=config.sync_eyelink_missing_et,
         sync_et_latency=config.sync_et_latency,
+        sync_et_latency_estimate=config.sync_et_latency_estimate,
+        sync_et_latency_min_r=config.sync_et_latency_min_r,
+        sync_et_latency_max_split_diff=config.sync_et_latency_max_split_diff,
+        sync_et_latency_range=config.sync_et_latency_range,
         sync_heog_ch=config.sync_heog_ch,
         sync_et_ch=config.sync_et_ch,
         sync_heog_highpass=config.sync_heog_highpass,

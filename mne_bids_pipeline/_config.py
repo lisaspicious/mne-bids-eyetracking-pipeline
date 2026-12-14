@@ -1485,6 +1485,45 @@ shifted as well.
     ```
 """
 
+sync_et_latency_estimate: Literal["off", "report", "apply"] = "off"
+"""
+Estimate the eye-tracking latency separately for each run from the
+cross-correlation of HEOG and horizontal gaze velocity.
+
+- `"off"`: no estimate.
+- `"report"`: estimate the latency and save it (log, report and
+  `*_etlatency.json`), but always shift by `sync_et_latency`.
+- `"apply"`: shift by the estimate if it passes all checks
+  (`sync_et_latency_min_r`, `sync_et_latency_max_split_diff`,
+  `sync_et_latency_range`), otherwise fall back to `sync_et_latency`.
+
+Requires `sync_heog_ch` and `sync_et_ch`.
+
+???+ example "Example"
+    ```python
+    sync_et_latency_estimate = "report"
+    ```
+"""
+
+sync_et_latency_min_r: float = 0.2
+"""
+Minimum absolute correlation between HEOG and gaze velocity for an estimated
+latency to be used (only with `sync_et_latency_estimate="apply"`).
+"""
+
+sync_et_latency_max_split_diff: float = 0.01
+"""
+Maximum difference (in seconds) between the latencies estimated from the first
+and the second half of a run for the estimate to be used
+(only with `sync_et_latency_estimate="apply"`).
+"""
+
+sync_et_latency_range: tuple[float, float] = (0.0, 0.1)
+"""
+Plausible range (in seconds) of the estimated latency. Estimates outside this
+range are not used (only with `sync_et_latency_estimate="apply"`).
+"""
+
 remove_blink_saccades: bool = True
 """
 Currently not implemented
