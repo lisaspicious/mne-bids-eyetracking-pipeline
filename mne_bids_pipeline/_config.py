@@ -1576,6 +1576,26 @@ When displaying HEOG-ET cross-correlation, constrict plotting to sync_plot_samps
     ```
 """
 
+
+sync_gauss_window: int | None = None
+"""
+Half-window (in samples) around the peak of the HEOG-ET cross-correlation
+within which a Gaussian is fitted. The fitted curve is added to the
+cross-correlation plot in the report, and its peak position is reported as an
+additional estimate of the synchronisation delay. This is purely diagnostic and
+does not change the data. Set to `None` to disable the fit.
+
+The fit only uses the part of the cross-correlation that is plotted
+(see `sync_plot_samps`).
+
+???+ example "Example"
+    ```python
+    sync_gauss_window = 800  # fit within ±800 samples around the peak
+    sync_gauss_window = 200  # tighter fit around the peak
+    ```
+"""
+
+
 sync_calibration_string: str | None = ".* Recalibration (start|end) \\| (.*)"
 """
 Regular expression used for searching for calibration events
