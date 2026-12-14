@@ -1468,6 +1468,23 @@ on unchanged (without eye-tracking channels), so that later steps can still
 process this run.
 """
 
+sync_et_latency: float = 0.0
+"""
+Constant latency (in seconds) between the eye-tracking signals and the EEG
+that remains after marker-based synchronisation. A positive value shifts the
+eye-tracking data and all eye-tracking annotations later in time relative to
+the EEG. Use this if the cross-correlation between HEOG and gaze shows a
+constant offset, e.g. due to hardware or software latencies.
+
+The shift is applied during `realign_raw`, so the eye-tracking sync markers are
+shifted as well.
+
+???+ example "Example"
+    ```python
+    sync_et_latency = 0.056  # eye-tracking signals are 56 ms too early
+    ```
+"""
+
 remove_blink_saccades: bool = True
 """
 Currently not implemented

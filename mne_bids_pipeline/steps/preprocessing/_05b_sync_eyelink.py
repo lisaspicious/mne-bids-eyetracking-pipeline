@@ -423,8 +423,18 @@ def sync_eyelink(
         raw.set_meas_date(946684800)
     raw_et.set_meas_date(raw.info["meas_date"])
 
-    # Align the data
-    mne.preprocessing.realign_raw(raw, raw_et, sync_times, et_sync_times)
+    # Align the data. A constant eye-tracking latency is corrected by shifting
+    # the EEG target times, so the eye-tracking data end up `sync_et_latency`
+    # seconds later.
+    if cfg.sync_et_latency:
+        msg = f"Shifting eye-tracking data by {cfg.sync_et_latency * 1000:.1f} ms."
+        logger.info(**gen_log_kwargs(message=msg))
+    mne.preprocessing.realign_raw(
+        raw,
+        raw_et,
+        np.asarray(sync_times) + cfg.sync_et_latency,
+        et_sync_times,
+    )
 
     # Add ET data to EEG
     raw.add_channels([raw_et], force_update_info=True)
@@ -538,6 +548,11 @@ def sync_eyelink(
         "The `realign_raw` function from MNE was used to align an Eyelink `asc` file to the M/EEG file."
         "The Eyelink-data was added as annotations and appended as new channels."
     )
+    if cfg.sync_et_latency:
+        caption += (
+            f"\nThe eye-tracking data were shifted by "
+            f"{cfg.sync_et_latency * 1000:.1f} ms (sync_et_latency)."
+        )
     if cfg.sync_heog_ch is None or cfg.sync_et_ch is None:
         # we need both an HEOG channel and ET channel specified to do cross-correlation
         msg = "HEOG and/or ET channel not specified; cannot produce cross-correlation for report."
@@ -715,6 +730,7 @@ def get_config(
         sync_eventtype_regex_et=config.sync_eventtype_regex_et,
         sync_eventtype_regex_fullmatch=config.sync_eventtype_regex_fullmatch,
         sync_eyelink_missing_et=config.sync_eyelink_missing_et,
+        sync_et_latency=config.sync_et_latency,
         sync_heog_ch=config.sync_heog_ch,
         sync_et_ch=config.sync_et_ch,
         sync_heog_highpass=config.sync_heog_highpass,
