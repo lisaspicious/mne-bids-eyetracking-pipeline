@@ -27,6 +27,29 @@ def _is_sync_event(pattern: str, description: str, *, fullmatch: bool) -> bool:
     return re.search(pattern, description) is not None
 
 
+def _gaussian(x, amplitude, mu, sigma):
+    """Gaussian curve used for fitting the cross-correlation peak."""
+    return amplitude * np.exp(-((x - mu) ** 2) / (2 * sigma**2))
+
+
+def _fit_gauss_to_xcorr(lags, corr, half_window):
+    """Fit a Gaussian to the peak of the HEOG-ET cross-correlation."""
+    from scipy.optimize import curve_fit
+
+    peak_idx = np.argmax(corr)  # upward peak only
+    mu0 = lags[peak_idx]  # initial guess for the peak location
+    # restrict the fit to a window around the peak
+    fit_mask = np.abs(lags - mu0) <= half_window
+    base_mask = ~fit_mask
+    # estimate the baseline from the lags outside the fit window
+    baseline = np.median(corr[base_mask]) if base_mask.any() else 0.0
+    p0 = (corr[peak_idx] - baseline, mu0, half_window / 3)
+    amplitude, mu, sigma = curve_fit(
+        _gaussian, lags[fit_mask], corr[fit_mask] - baseline, p0=p0
+    )[0]
+    return abs(amplitude), mu, abs(sigma), baseline
+
+
 def _check_HEOG_ET_vars(cfg):
     # helper function for sorting out heog and et channels
     bipolar = False
@@ -575,6 +598,28 @@ def sync_eyelink(
         delay_time = delay_idx * (raw.times[1] - raw.times[0])
         caption += f"\nThere was an estimated synchronisation delay of {delay_idx} samples ({delay_time:.3f} seconds.)"
 
+        # Gaussian fit to the cross-correlation peak (diagnostic only)
+        if cfg.sync_gauss_window is not None:
+            try:
+                amplitude, mu, sigma, baseline = _fit_gauss_to_xcorr(
+                    x_range, corr[y_range], cfg.sync_gauss_window
+                )
+            except (RuntimeError, ValueError) as err:
+                msg = f"Gaussian fit of the HEOG-ET cross-correlation failed: {err}"
+                logger.warning(**gen_log_kwargs(message=msg))
+            else:
+                axes[0, 0].plot(
+                    x_range,
+                    _gaussian(x_range, amplitude, mu, sigma) + baseline,
+                    linestyle="--",
+                    linewidth=2,
+                    color="tab:red",
+                )
+                caption += (
+                    "\nEstimated synchronisation delay (Gaussian peak) = "
+                    f"{mu:.1f} samples ({mu / raw.info['sfreq']:.3f} seconds)."
+                )
+
     # regression between synced events
     # we assume here that these annotations are sequential pairs of the same event in raw and et. otherwise this will break
     raw_onsets = [
@@ -675,6 +720,7 @@ def get_config(
         sync_heog_highpass=config.sync_heog_highpass,
         sync_heog_lowpass=config.sync_heog_lowpass,
         sync_plot_samps=config.sync_plot_samps,
+        sync_gauss_window=config.sync_gauss_window,
         sync_calibration_string=config.sync_calibration_string,
         processing="filt" if config.regress_artifact is None else "regress",
         _raw_split_size=config._raw_split_size,
