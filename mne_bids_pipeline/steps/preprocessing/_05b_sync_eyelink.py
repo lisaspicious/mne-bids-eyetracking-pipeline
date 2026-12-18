@@ -176,6 +176,31 @@ def _pair_closest(raw_onsets, et_onsets, *, max_diff):
     return raw_onsets[keep], et_onsets[idx][keep]
 
 
+def _mark_blinks_bad(raw, *, pre, post):
+    """Add BAD_blink annotations around eye-tracking blinks.
+
+    Each blink is extended by ``pre``/``post`` seconds. Saccades that overlap
+    this window (blink-related saccades of the eye-tracker's event detector)
+    are included, again extended by ``post``. Returns the number of blinks.
+    """
+    ann = raw.annotations
+    desc = np.array([str(d).lower() for d in ann.description], dtype=str)
+    blink = np.char.endswith(desc, "blink")
+    sacc = np.char.endswith(desc, "saccade")
+    starts = ann.onset[blink] - pre
+    ends = ann.onset[blink] + ann.duration[blink] + post
+    sac_on = ann.onset[sacc]
+    sac_off = sac_on + ann.duration[sacc]
+    for i in range(len(starts)):
+        touch = (sac_on <= ends[i]) & (sac_off >= starts[i])
+        if touch.any():
+            starts[i] = min(starts[i], sac_on[touch].min())
+            ends[i] = max(ends[i], sac_off[touch].max() + post)
+    if len(starts):
+        raw.annotations.append(starts, ends - starts, ["BAD_blink"] * len(starts))
+    return len(starts)
+
+
 def _check_HEOG_ET_vars(cfg):
     # helper function for sorting out heog and et channels
     bipolar = False
@@ -650,6 +675,12 @@ def sync_eyelink(
             raw.info["sfreq"],
         )
     )
+    if cfg.remove_blink_saccades:
+        n_blinks = _mark_blinks_bad(
+            raw, pre=cfg.blink_buffer[0], post=cfg.blink_buffer[1]
+        )
+        msg = f"Marked {n_blinks} eye-tracking blinks (incl. buffer) as BAD_blink."
+        logger.info(**gen_log_kwargs(message=msg))
 
     # the following code requires mne 1.11 - but there is a bug in reading eyelink-asc files so we can't use it
     # shift = (raw.first_samp - raw_et.first_samp) / raw.info["sfreq"]
@@ -923,6 +954,7 @@ def get_config(
             config=config, subject=subject, session=session, which=("runs",)
         ),
         remove_blink_saccades=config.remove_blink_saccades,
+        blink_buffer=config.blink_buffer,
         et_has_run=config.et_has_run,
         et_has_task=config.et_has_task,
         sync_eventtype_regex=config.sync_eventtype_regex,
