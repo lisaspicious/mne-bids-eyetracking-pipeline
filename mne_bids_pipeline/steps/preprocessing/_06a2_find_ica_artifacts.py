@@ -288,9 +288,12 @@ def find_ica_artifacts(
     varratio_ics: list[int] = []
     varratios = None
     if cfg.ica_use_varratio:
-        raw = mne.concatenate_raws(
-            [mne.io.read_raw_fif(f, preload=True) for f in raw_fnames]
-        )
+        raws = [mne.io.read_raw_fif(f, preload=True) for f in raw_fnames]
+        all_bads = sorted(set().union(*(r.info["bads"] for r in raws)))
+        for r in raws:
+            r.info["bads"] = all_bads  # concatenate_raws needs identical bads
+        raw = mne.concatenate_raws(raws)
+        del raws
         _set_eeg_reference(raw, cfg=cfg, apply=cfg.ica_use_icalabel)  # match fit
         varratios, n_sac, n_fix = _get_variance_ratio(
             raw,
