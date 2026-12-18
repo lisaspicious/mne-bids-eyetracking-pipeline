@@ -1468,6 +1468,86 @@ on unchanged (without eye-tracking channels), so that later steps can still
 process this run.
 """
 
+sync_method: Literal["markers", "starttime"] = "markers"
+"""
+How the eye-tracking data are aligned to the EEG.
+
+- `"markers"`: pair the sync events selected with `sync_eventtype_regex` and
+  `sync_eventtype_regex_et` in order and fit a linear mapping with
+  `mne.preprocessing.realign_raw`. Both recordings must contain the same number
+  of sync events.
+- `"starttime"`: use the alignment stored in the BIDS eye-tracking sidecar.
+  Sample `k` lies at `StartTime + k / SamplingFrequency` seconds on the EEG time
+  axis (e.g. as written by HBN_BIDS' `hbn_augment`, which includes the clock
+  drift in `SamplingFrequency`). No sync events are paired. Only for BIDS
+  eye-tracking data (`*_physio.tsv.gz`).
+
+???+ example "Example"
+    ```python
+    sync_method = "starttime"
+    ```
+"""
+
+sync_et_latency: float | dict[int, float] = 0.0
+"""
+Constant latency (in seconds) between the eye-tracking signals and the EEG
+that remains after marker-based synchronisation. A positive value shifts the
+eye-tracking data and all eye-tracking annotations later in time relative to
+the EEG. Use this if the cross-correlation between HEOG and gaze shows a
+constant offset, e.g. due to hardware or software latencies.
+
+If the latency depends on the eye-tracker, pass a dictionary that maps the
+(rounded) eye-tracking sampling frequency in Hz to the latency.
+
+The shift is applied during `realign_raw`, so the eye-tracking sync markers are
+shifted as well.
+
+???+ example "Example"
+    ```python
+    sync_et_latency = 0.056  # eye-tracking signals are 56 ms too early
+    sync_et_latency = {60: 0.056, 120: 0.010}  # depends on the eye-tracker
+    ```
+"""
+
+sync_et_latency_estimate: Literal["off", "report", "apply"] = "off"
+"""
+Estimate the eye-tracking latency separately for each run from the
+cross-correlation of HEOG and horizontal gaze velocity.
+
+- `"off"`: no estimate.
+- `"report"`: estimate the latency and save it (log, report and
+  `*_etlatency.json`), but always shift by `sync_et_latency`.
+- `"apply"`: shift by the estimate if it passes all checks
+  (`sync_et_latency_min_r`, `sync_et_latency_max_split_diff`,
+  `sync_et_latency_range`), otherwise fall back to `sync_et_latency`.
+
+Requires `sync_heog_ch` and `sync_et_ch`.
+
+???+ example "Example"
+    ```python
+    sync_et_latency_estimate = "report"
+    ```
+"""
+
+sync_et_latency_min_r: float = 0.2
+"""
+Minimum absolute correlation between HEOG and gaze velocity for an estimated
+latency to be used (only with `sync_et_latency_estimate="apply"`).
+"""
+
+sync_et_latency_max_split_diff: float = 0.01
+"""
+Maximum difference (in seconds) between the latencies estimated from the first
+and the second half of a run for the estimate to be used
+(only with `sync_et_latency_estimate="apply"`).
+"""
+
+sync_et_latency_range: tuple[float, float] = (0.0, 0.1)
+"""
+Plausible range (in seconds) of the estimated latency. Estimates outside this
+range are not used (only with `sync_et_latency_estimate="apply"`).
+"""
+
 remove_blink_saccades: bool = True
 """
 Currently not implemented
