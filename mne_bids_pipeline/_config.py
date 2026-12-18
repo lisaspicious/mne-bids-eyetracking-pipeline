@@ -2046,9 +2046,10 @@ they meet any of the class thresholds of classes in `ica_icalabel_include`.
 """
 
 # NEU TODO_ verbesern
+# TODO: add doc-string for the following parameters
 ica_opticat: bool = False
 ica_opticat_ow_factor: float = 1.0
-ica_opticat_saccade_description: str = "ET_saccade"   # bei euch evtl. "ET_Saccade Left"
+ica_opticat_saccade_description: str = "ET_saccade" 
 ica_opticat_window: tuple[float, float] = (-0.02, 0.01)
 ica_opticat_remove_epochmean: bool = True
 

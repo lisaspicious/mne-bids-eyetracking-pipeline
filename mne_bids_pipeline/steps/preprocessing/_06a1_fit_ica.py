@@ -120,6 +120,7 @@ def run_ica(
         logger.info(**gen_log_kwargs(message=msg))
         raw = mne.io.read_raw_fif(raw_fname)
         # NEU
+        # TODO: brauchen wir das noch?
         from collections import Counter
         counts = Counter(raw.annotations.description)
         msg = f"DEBUG annotations in {raw_fname.basename}: {dict(counts)}"
@@ -216,7 +217,6 @@ def run_ica(
                 tmin=cfg.ica_opticat_window[0],
                 tmax=cfg.ica_opticat_window[1],
                 decim=cfg.epochs_decim,
-                event_repeated=cfg.event_repeated,
             )
             if sac is None:
                 msg = f"OptiCAT: no '{cfg.ica_opticat_saccade_description}' events in {raw_fname.basename}"
@@ -239,6 +239,7 @@ def run_ica(
     _set_eeg_reference(epochs, cfg=cfg, apply=cfg.ica_use_icalabel)
 
     ar_reject_log = ar_n_interpolate_ = None
+    ica_reject = None 
     if cfg.ica_reject == "autoreject_local":
         msg = (
             "Using autoreject to find bad epochs for ICA "
@@ -277,6 +278,7 @@ def run_ica(
         )
         n_epochs_before_reject = len(epochs)
         # NEU TEMP
+        # TODO: brauchen wir das nocht?
         ptp = np.ptp(epochs.get_data(picks="eeg"), axis=2)      # (n_epochs, n_ch)
         worst = np.median(ptp, axis=0)
         order = np.argsort(worst)[::-1][:10]
@@ -325,9 +327,10 @@ def run_ica(
     ica_fit_data = epochs
     if cfg.ica_opticat:
         if not sac_epochs_list:
-            logger.warning(**gen_log_kwargs(
-                message="OptiCAT enabled but no saccades found; fitting ICA without it."
-            ))
+            raise RuntimeError(
+                f"ica_opticat=True, but no {cfg.ica_opticat_saccade_description} annotations were found in any run."
+                f"Change'ica_opticat_saccade_description' according to your naming."
+            )
         else:
             sac = mne.concatenate_epochs(sac_epochs_list, on_mismatch="warn")
             _set_eeg_reference(sac, cfg=cfg, apply=cfg.ica_use_icalabel)

@@ -12,7 +12,6 @@ def make_saccade_epochs(
     tmin: float,
     tmax: float,
     decim: int,
-    event_repeated="error"
 ) -> mne.Epochs | None:
     """Create epochs around saccade onsets; None if there are no saccades."""
     if description not in raw.annotations.description:
@@ -23,11 +22,10 @@ def make_saccade_epochs(
     if len(events) == 0:
         return None
 
-    # --- temporärer Test ---
-    u, c = np.unique(events[:, 0], return_counts=True)
-    print(f"{len(events)} events, {(c > 1).sum()} duplicated samples")
-    # -----------------------
-    
+    # keep only the first event per sample; independet of the global "event_repeated" which belongs to the task epochs
+    _, first = np.unique(events[:, 0], return_index=True)
+    events = events[np.sort(first)]
+
     return mne.Epochs(
         raw,
         events,
@@ -36,7 +34,6 @@ def make_saccade_epochs(
         tmax=tmax,
         baseline=None,
         decim=decim,  # must match the task epochs (same sfreq)
-        event_repeated=event_repeated, 
         preload=True,
         verbose=False,
     )
