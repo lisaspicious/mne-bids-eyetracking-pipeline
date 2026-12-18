@@ -3,7 +3,8 @@
 import mne
 import numpy as np
 
-# NEU komplett 
+# NEU komplett
+
 
 def make_saccade_epochs(
     raw: mne.io.BaseRaw,
@@ -22,7 +23,8 @@ def make_saccade_epochs(
     if len(events) == 0:
         return None
 
-    # keep only the first event per sample; independet of the global "event_repeated" which belongs to the task epochs
+    # keep only the first event per sample; independet of 
+    # the global "event_repeated" which belongs to the task epochs
     _, first = np.unique(events[:, 0], return_index=True)
     events = events[np.sort(first)]
 
