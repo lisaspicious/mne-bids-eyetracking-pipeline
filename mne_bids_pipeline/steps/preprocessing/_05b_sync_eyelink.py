@@ -84,6 +84,19 @@ def _estimate_et_latency(heog, gaze, sfreq, *, max_lag=0.3, h_freq=20.0):
     return float(lags[best] / sfreq), float(abs(corr[best]))
 
 
+def _get_fixed_et_latency(cfg, raw_et):
+    """Return the fixed eye-tracking latency (in seconds) for this recording."""
+    if not isinstance(cfg.sync_et_latency, dict):
+        return cfg.sync_et_latency
+    et_sfreq = round(raw_et.info["sfreq"])
+    if et_sfreq not in cfg.sync_et_latency:
+        raise ValueError(
+            "No sync_et_latency given for eye-tracking data recorded at "
+            f"{et_sfreq} Hz (known: {sorted(cfg.sync_et_latency)})."
+        )
+    return cfg.sync_et_latency[et_sfreq]
+
+
 def _estimate_run_latency(cfg, raw, raw_et, sync_times, et_sync_times):
     """Estimate the eye-tracking latency of one run and check its quality."""
     heog_ch, et_ch, bipolar = _check_HEOG_ET_vars(cfg)
@@ -489,7 +502,8 @@ def sync_eyelink(
     # Choose the eye-tracking latency: the fixed value from the config or,
     # with sync_et_latency_estimate="apply", the estimate for this run if it
     # passes all checks.
-    latency = cfg.sync_et_latency
+    fixed_latency = _get_fixed_et_latency(cfg, raw_et)
+    latency = fixed_latency
     latency_msg = None
     if cfg.sync_et_latency_estimate != "off":
         if cfg.sync_heog_ch is None or cfg.sync_et_ch is None:
@@ -522,7 +536,7 @@ def sync_eyelink(
                 task=task,
                 run=run,
                 mode=cfg.sync_et_latency_estimate,
-                fixed_latency=cfg.sync_et_latency,
+                fixed_latency=fixed_latency,
                 applied_latency=latency,
             )
             out_files["et_latency"] = (
