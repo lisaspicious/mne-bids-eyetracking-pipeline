@@ -2140,6 +2140,60 @@ Each component gets a probability distribution over all classes e.g.
 they meet any of the class thresholds of classes in `ica_icalabel_include`.
 """
 
+# TODO: check description of parameters, add examples or further info if necessary
+ica_opticat: bool = False
+"""
+Whether to use the OptiCAT approach (Dimigin, 2020) to improve the ICA removal of ocular artifacts. 
+
+When enabled, short windows around saccade onsets are cut from the filtered continuous data and appended to
+the data used to fit ICA. This increases the weight of the saccade-related activity in the 
+training data, which improves the ICA decomposition. 
+
+!!! info
+    Dimigen (2020) recommends a high-pass filter of 2 Hz for the ICA
+    training data.
+
+!!! info
+    Using this also requires the `ica_opticat_saccade_description` parameter to be set to the event description
+    of the saccade events in your dataset.
+"""
+
+ica_opticat_ow_factor: float = 1.0
+"""
+Amount of saccade data to append to the ICA training data, as a proportion of
+the length of the original training data (after epoch rejection).
+
+For example, '1.0' appends as many samples as the original data contains and '0.5' appends half
+as many. The saccade windows are repeated as often as necessary to reach this length. Must be >=0, 
+'0' disables the augmentation. 
+"""
+
+
+ica_opticat_saccade_description: str = "ET_saccade"
+"""
+The name of the annotations marking saccade onsets in the raw data. The name must
+match  exactly (case-sensitive). The default is the namew written by the
+eye-tracking preprocessing step of the pipeline. 
+If you have used a different name, please set it here.
+"""
+
+ica_opticat_window: tuple[float, float] = (-0.02, 0.01)
+"""
+Start and end of the window around each saccade onset, in seconds relative to the 
+onset ('t_min', 't_max'), that is appended to the ICA training data. 
+
+!!! info
+    The accuracy of the saccade onset depends on the sampling rate of the 
+    eye tracker. If onsets are imprecise, as sligthly wider window may be needed.
+"""
+
+ica_opticat_remove_epochmean: bool = True
+"""
+Whether to subtract the temporal mean from each saccade window before appending it .
+This avoids introducing artificial DC shifts into the ICA training data. 
+It is recommended to keep this enabled.
+"""
+
 # noqa: E501
 
 # ### Amplitude-based artifact rejection
