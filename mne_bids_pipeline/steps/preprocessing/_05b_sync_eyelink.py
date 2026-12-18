@@ -148,6 +148,34 @@ def _estimate_run_latency(cfg, raw, raw_et, sync_times, et_sync_times):
     )
 
 
+def _get_starttime_anchors(et_fname, raw_et, n_anchors=20):
+    """Return EEG and ET anchor times from the StartTime of a BIDS ET sidecar.
+
+    Sample k of the eye-tracking recording lies at StartTime + k / SamplingFrequency
+    seconds on the EEG time axis. The returned pairs describe this mapping, so it
+    can be applied with ``realign_raw`` like pairs of sync events.
+    """
+    sidecar_fname = et_fname.copy().update(extension=".json").fpath
+    sidecar = json.loads(sidecar_fname.read_text())
+    if "StartTime" not in sidecar:
+        raise ValueError(
+            f"sync_method='starttime' needs StartTime in {sidecar_fname.name}."
+        )
+    et_times = np.linspace(0, raw_et.times[-1], n_anchors)
+    return sidecar["StartTime"] + et_times, et_times, sidecar
+
+
+def _pair_closest(raw_onsets, et_onsets, *, max_diff):
+    """Pair each EEG onset with the closest ET onset (within max_diff seconds)."""
+    raw_onsets = np.asarray(raw_onsets, dtype=float)
+    et_onsets = np.asarray(et_onsets, dtype=float)
+    if not len(raw_onsets) or not len(et_onsets):
+        return raw_onsets[:0], et_onsets[:0]
+    idx = np.abs(raw_onsets[:, None] - et_onsets[None, :]).argmin(axis=1)
+    keep = np.abs(raw_onsets - et_onsets[idx]) <= max_diff
+    return raw_onsets[keep], et_onsets[idx][keep]
+
+
 def _check_HEOG_ET_vars(cfg):
     # helper function for sorting out heog and et channels
     bipolar = False
@@ -472,30 +500,51 @@ def sync_eyelink(
     if not cfg.sync_eventtype_regex_et:
         cfg.sync_eventtype_regex_et = cfg.sync_eventtype_regex
 
-    et_sync_times = [
-        annotation["onset"]
-        for annotation in raw_et.annotations
-        if _is_sync_event(
-            cfg.sync_eventtype_regex_et,
-            annotation["description"],
-            fullmatch=cfg.sync_eventtype_regex_fullmatch,
+    sync_msg = None
+    if cfg.sync_method == "starttime":
+        if et_fname.suffix != "physio":
+            raise ValueError(
+                "sync_method='starttime' needs BIDS eye-tracking data "
+                "(*_physio.tsv.gz)."
+            )
+        sync_times, et_sync_times, et_sidecar = _get_starttime_anchors(et_fname, raw_et)
+        sync_msg = (
+            f"Eye-tracking data aligned via StartTime ({et_sidecar['StartTime']:.3f} s)"
         )
-    ]
-    sync_times = [
-        annotation["onset"]
-        for annotation in raw.annotations
-        if _is_sync_event(
-            cfg.sync_eventtype_regex,
-            annotation["description"],
-            fullmatch=cfg.sync_eventtype_regex_fullmatch,
+        sync_info = et_sidecar.get("HBNSynchronization")
+        if isinstance(sync_info, dict):
+            sync_msg += (
+                f"; sidecar fit: {sync_info.get('n_anchors')} anchors, "
+                f"max residual {sync_info.get('max_residual_seconds', np.nan) * 1000:.1f}"
+                f" ms, drift {sync_info.get('drift_ppm', np.nan):.1f} ppm"
+            )
+        sync_msg += "."
+        logger.info(**gen_log_kwargs(message=sync_msg))
+    else:
+        et_sync_times = [
+            annotation["onset"]
+            for annotation in raw_et.annotations
+            if _is_sync_event(
+                cfg.sync_eventtype_regex_et,
+                annotation["description"],
+                fullmatch=cfg.sync_eventtype_regex_fullmatch,
+            )
+        ]
+        sync_times = [
+            annotation["onset"]
+            for annotation in raw.annotations
+            if _is_sync_event(
+                cfg.sync_eventtype_regex,
+                annotation["description"],
+                fullmatch=cfg.sync_eventtype_regex_fullmatch,
+            )
+        ]
+        assert len(et_sync_times) == len(sync_times), (
+            f"Detected eyetracking and EEG sync events were not of equal size ({len(et_sync_times)} vs {len(sync_times)}). Adjust your regular expressions via 'sync_eventtype_regex_et' and 'sync_eventtype_regex' accordingly"
         )
-    ]
-    assert len(et_sync_times) == len(sync_times), (
-        f"Detected eyetracking and EEG sync events were not of equal size ({len(et_sync_times)} vs {len(sync_times)}). Adjust your regular expressions via 'sync_eventtype_regex_et' and 'sync_eventtype_regex' accordingly"
-    )
-    assert len(sync_times) > 1, (
-        f"Not enough distinct sync events for realignment ({len(sync_times)})"
-    )  # else realign_raw fails its regression
+        assert len(sync_times) > 1, (
+            f"Not enough distinct sync events for realignment ({len(sync_times)})"
+        )  # else realign_raw fails its regression
     # logger.info(**gen_log_kwargs(message=f"{et_sync_times}"))
     # logger.info(**gen_log_kwargs(message=f"{sync_times}"))
 
@@ -697,6 +746,8 @@ def sync_eyelink(
         caption += f"\nThe eye-tracking data were shifted by {latency * 1000:.1f} ms."
     if latency_msg is not None:
         caption += f"\n{latency_msg}"
+    if sync_msg is not None:
+        caption += f"\n{sync_msg}"
     if cfg.sync_heog_ch is None or cfg.sync_et_ch is None:
         # we need both an HEOG channel and ET channel specified to do cross-correlation
         msg = "HEOG and/or ET channel not specified; cannot produce cross-correlation for report."
@@ -802,34 +853,38 @@ def sync_eyelink(
         )
     ]
 
-    if len(raw_onsets) != len(et_onsets):
+    if cfg.sync_method == "starttime":
+        # counts may differ; pair each EEG sync event with the closest ET one
+        raw_onsets, et_onsets = _pair_closest(raw_onsets, et_onsets, max_diff=0.2)
+    elif len(raw_onsets) != len(et_onsets):
         raise ValueError(
             f"Lengths of raw {len(raw_onsets)} and ET {len(et_onsets)} onsets do not match."
         )
-    # regress and plot
-    coef = np.polyfit(raw_onsets, et_onsets, 1)
-    preds = np.poly1d(coef)(raw_onsets)
-    resids = et_onsets - preds
-    axes[0, 1].plot(raw_onsets, et_onsets, "o", alpha=0.3, color="black")
-    axes[0, 1].plot(raw_onsets, preds, "--k")
-    axes[0, 1].set_title("Regression")
-    axes[0, 1].set_xlabel("Raw onsets (seconds)")
-    axes[0, 1].set_ylabel("ET onsets (seconds)")
-    # residuals
-    axes[1, 0].plot(np.arange(len(resids)), resids, "o", alpha=0.3, color="black")
-    axes[1, 0].axhline(linestyle="--")
-    axes[1, 0].set_title("Residuals")
-    axes[1, 0].set_ylabel("Residual (seconds)")
-    axes[1, 0].set_xlabel("Samples")
-    # histogram of distances between events in time
-    axes[1, 1].hist(
-        np.array(raw_onsets) - np.array(et_onsets),
-        bins=11,
-        range=(-5, 5),
-        color="black",
-    )
-    axes[1, 1].set_title("Raw - ET event onset distances histogram")
-    axes[1, 1].set_xlabel("milliseconds")
+    if len(raw_onsets) >= 2:
+        # regress and plot
+        coef = np.polyfit(raw_onsets, et_onsets, 1)
+        preds = np.poly1d(coef)(raw_onsets)
+        resids = et_onsets - preds
+        axes[0, 1].plot(raw_onsets, et_onsets, "o", alpha=0.3, color="black")
+        axes[0, 1].plot(raw_onsets, preds, "--k")
+        axes[0, 1].set_title("Regression")
+        axes[0, 1].set_xlabel("Raw onsets (seconds)")
+        axes[0, 1].set_ylabel("ET onsets (seconds)")
+        # residuals
+        axes[1, 0].plot(np.arange(len(resids)), resids, "o", alpha=0.3, color="black")
+        axes[1, 0].axhline(linestyle="--")
+        axes[1, 0].set_title("Residuals")
+        axes[1, 0].set_ylabel("Residual (seconds)")
+        axes[1, 0].set_xlabel("Samples")
+        # histogram of distances between events in time
+        axes[1, 1].hist(
+            np.array(raw_onsets) - np.array(et_onsets),
+            bins=11,
+            range=(-5, 5),
+            color="black",
+        )
+        axes[1, 1].set_title("Raw - ET event onset distances histogram")
+        axes[1, 1].set_xlabel("milliseconds")
     # this doesn't seem to help, though it should...
     fig.tight_layout()
 
@@ -874,6 +929,7 @@ def get_config(
         sync_eventtype_regex_et=config.sync_eventtype_regex_et,
         sync_eventtype_regex_fullmatch=config.sync_eventtype_regex_fullmatch,
         sync_eyelink_missing_et=config.sync_eyelink_missing_et,
+        sync_method=config.sync_method,
         sync_et_latency=config.sync_et_latency,
         sync_et_latency_estimate=config.sync_et_latency_estimate,
         sync_et_latency_min_r=config.sync_et_latency_min_r,
