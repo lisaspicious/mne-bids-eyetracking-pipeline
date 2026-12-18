@@ -1468,6 +1468,26 @@ on unchanged (without eye-tracking channels), so that later steps can still
 process this run.
 """
 
+sync_method: Literal["markers", "starttime"] = "markers"
+"""
+How the eye-tracking data are aligned to the EEG.
+
+- `"markers"`: pair the sync events selected with `sync_eventtype_regex` and
+  `sync_eventtype_regex_et` in order and fit a linear mapping with
+  `mne.preprocessing.realign_raw`. Both recordings must contain the same number
+  of sync events.
+- `"starttime"`: use the alignment stored in the BIDS eye-tracking sidecar.
+  Sample `k` lies at `StartTime + k / SamplingFrequency` seconds on the EEG time
+  axis (e.g. as written by HBN_BIDS' `hbn_augment`, which includes the clock
+  drift in `SamplingFrequency`). No sync events are paired. Only for BIDS
+  eye-tracking data (`*_physio.tsv.gz`).
+
+???+ example "Example"
+    ```python
+    sync_method = "starttime"
+    ```
+"""
+
 sync_et_latency: float | dict[int, float] = 0.0
 """
 Constant latency (in seconds) between the eye-tracking signals and the EEG
