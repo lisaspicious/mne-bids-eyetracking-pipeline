@@ -1548,9 +1548,24 @@ Plausible range (in seconds) of the estimated latency. Estimates outside this
 range are not used (only with `sync_et_latency_estimate="apply"`).
 """
 
-remove_blink_saccades: bool = True
+remove_blink_saccades: bool = False
 """
-Currently not implemented
+Mark eye-tracking blinks as bad (`BAD_blink` annotations), so that they are
+excluded from ICA fitting, epoching and other steps that reject by annotation.
+Each blink is extended by `blink_buffer`; saccades overlapping this window
+(blink-related saccades of the eye-tracker's event detector) are included.
+Requires `sync_eyelink`.
+
+???+ example "Example"
+    ```python
+    remove_blink_saccades = True
+    ```
+"""
+
+blink_buffer: tuple[float, float] = (0.05, 0.1)
+"""
+Time (in seconds) added before and after each blink (and after included
+saccades) when `remove_blink_saccades` is enabled.
 """
 
 et_has_run: bool = False
