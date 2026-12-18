@@ -41,6 +41,7 @@ from mne_bids_pipeline._run import (
     save_logs,
 )
 from mne_bids_pipeline.typing import InFilesT, OutFilesT
+from mne_bids_pipeline._opticat import make_saccade_epochs, opticat_augment # NEU
 
 
 def get_input_fnames_run_ica(
@@ -113,10 +114,20 @@ def run_ica(
     event_name_to_code_map = annotations_to_events(raw_paths=raw_fnames)
 
     epochs = None
+    sac_epochs_list = [] # NEU
     for idx, ((run, task), raw_fname) in enumerate(zip(cfg.runs_tasks, raw_fnames)):
         msg = f"Processing raw data from {raw_fname.basename}"
         logger.info(**gen_log_kwargs(message=msg))
         raw = mne.io.read_raw_fif(raw_fname)
+        # NEU
+        from collections import Counter
+        counts = Counter(raw.annotations.description)
+        msg = f"DEBUG annotations in {raw_fname.basename}: {dict(counts)}"
+        logger.info(**gen_log_kwargs(message=msg))
+        sac = [repr(d) for d in counts if "sacc" in d.lower()]
+        logger.info(**gen_log_kwargs(message=f"DEBUG saccade-like names: {sac}"))
+
+
         picks = raw.get_channel_types(unique=True)
         # if we have M/EEG data but only want to process EEG data, we need to remove
         # the EEG data here to avoid issues with ICA application later.
@@ -197,6 +208,21 @@ def run_ica(
         )
 
         these_epochs.load_data()  # Remove reference to raw
+        # NEU
+        if cfg.ica_opticat:
+            sac = make_saccade_epochs(
+                raw,
+                description=cfg.ica_opticat_saccade_description,
+                tmin=cfg.ica_opticat_window[0],
+                tmax=cfg.ica_opticat_window[1],
+                decim=cfg.epochs_decim,
+                event_repeated=cfg.event_repeated,
+            )
+            if sac is None:
+                msg = f"OptiCAT: no '{cfg.ica_opticat_saccade_description}' events in {raw_fname.basename}"
+                logger.warning(**gen_log_kwargs(message=msg))
+            else:
+                sac_epochs_list.append(sac)
         del raw  # free memory
 
         # TODO: This creates epochs for all tasks using tmin/tmax from the first task
@@ -250,6 +276,13 @@ def run_ica(
             param="ica_reject",
         )
         n_epochs_before_reject = len(epochs)
+        # NEU TEMP
+        ptp = np.ptp(epochs.get_data(picks="eeg"), axis=2)      # (n_epochs, n_ch)
+        worst = np.median(ptp, axis=0)
+        order = np.argsort(worst)[::-1][:10]
+        for i in order:
+            print(epochs.copy().pick("eeg").ch_names[i], f"{worst[i]*1e6:.0f} µV")
+        print(epochs.get_channel_types(unique=True), epochs.info["bads"])
         epochs.drop_bad(reject=ica_reject)
         n_epochs_after_reject = len(epochs)
         n_epochs_rejected = n_epochs_before_reject - n_epochs_after_reject
@@ -288,6 +321,36 @@ def run_ica(
     msg = f"Calculating ICA solution using method: {cfg.ica_algorithm}."
     logger.info(**gen_log_kwargs(message=msg))
 
+    # NEU
+    ica_fit_data = epochs
+    if cfg.ica_opticat:
+        if not sac_epochs_list:
+            logger.warning(**gen_log_kwargs(
+                message="OptiCAT enabled but no saccades found; fitting ICA without it."
+            ))
+        else:
+            sac = mne.concatenate_epochs(sac_epochs_list, on_mismatch="warn")
+            _set_eeg_reference(sac, cfg=cfg, apply=cfg.ica_use_icalabel)
+            if ica_reject is not None:  # same PTP thresholds as the task epochs
+                sac.drop_bad(reject=ica_reject)
+            if cfg.ica_opticat_remove_epochmean:
+                sac.apply_baseline((None, None))
+            if len(sac) > 0:
+                base = epochs.get_data()                       # (n_ep, n_ch, n_t)
+                base = base.transpose(1, 0, 2).reshape(base.shape[1], -1)
+                sac_data = sac.get_data(picks=epochs.ch_names)
+                aug = opticat_augment(
+                    base, sac_data, ow_factor=cfg.ica_opticat_ow_factor
+                )
+                ica_fit_data = mne.io.RawArray(aug, epochs.info.copy(), verbose=False)
+                msg = (
+                    f"OptiCAT: appended {aug.shape[1] - base.shape[1]} samples "
+                    f"from {len(sac)} saccade windows (ow_factor="
+                    f"{cfg.ica_opticat_ow_factor})."
+                )
+                logger.info(**gen_log_kwargs(message=msg))
+            del sac
+
     algorithm = cfg.ica_algorithm
     fit_params = None
 
@@ -308,7 +371,8 @@ def run_ica(
         max_iter=cfg.ica_max_iterations,
     )
     # TODO: Check whether `cfg.ch_types` is the best solution since it only includes eeg/meg channels not e.g. eog
-    ica.fit(epochs, picks=cfg.ch_types, decim=cfg.ica_decim)
+    #ica.fit(epochs, picks=cfg.ch_types, decim=cfg.ica_decim)
+    ica.fit(ica_fit_data, picks=cfg.ch_types, decim=cfg.ica_decim) # NEU
     explained_var = (
         ica.pca_explained_variance_[: ica.n_components_].sum()
         / ica.pca_explained_variance_.sum()
@@ -410,6 +474,11 @@ def get_config(
         _epochs_split_size=config._epochs_split_size,
         **_epochs_kwargs(config=config),
         **_bids_kwargs(config=config),
+        ica_opticat=config.ica_opticat, # NEU ab hier
+        ica_opticat_ow_factor=config.ica_opticat_ow_factor,
+        ica_opticat_saccade_description=config.ica_opticat_saccade_description,
+        ica_opticat_window=config.ica_opticat_window,
+        ica_opticat_remove_epochmean=config.ica_opticat_remove_epochmean,
     )
     return cfg
 
