@@ -3,7 +3,6 @@
 import mne
 import numpy as np
 
-# NEU komplett
 
 
 def make_saccade_epochs(
@@ -56,3 +55,14 @@ def opticat_augment(
     reps = int(np.ceil(target / sac.shape[1]))
     sac = np.tile(sac, (1, reps))[:, :target]
     return np.concatenate([data, sac], axis=1)
+
+# TODO: entscheiden ob in separate Datei, da für Jamica
+def _as_raw(inst, *, ch_types):
+    """Return continuous EEG data (good channels only) for fitters needing Raw."""
+    if isinstance(inst, mne.io.BaseRaw):
+        raw = inst.copy()
+    else:
+        data = inst.get_data()
+        data = data.transpose(1, 0, 2).reshape(data.shape[1], -1)
+        raw = mne.io.RawArray(data, inst.info.copy(), verbose=False)
+    return raw.pick(ch_types, exclude="bads")

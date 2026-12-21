@@ -584,9 +584,14 @@ def _check_config(config: SimpleNamespace, config_path: PathLike | None) -> None
                 f"eeg_reference={config.eeg_reference}"
             )
         if config.ica_algorithm not in ("picard-extended_infomax", "extended_infomax"):
-            raise ValueError(
-                f'{pre} ica_algorithm="picard-extended_infomax" or "extended_infomax", '
-                f"but got: ica_algorithm={repr(config.ica_algorithm)}"
+            # raise ValueError(
+            #     f'{pre} ica_algorithm="picard-extended_infomax" or "extended_infomax", '
+            #     f"but got: ica_algorithm={repr(config.ica_algorithm)}"
+            # )
+            # change to warning to allow jamica + icalabel to work
+            logger.warning(
+                "MNE-ICALabel was trained on extended-Infomax decompositions. Labels for "
+                f"ica_algorithm='{config.ica_algorithm}' may be less reliable."
             )
 
 
