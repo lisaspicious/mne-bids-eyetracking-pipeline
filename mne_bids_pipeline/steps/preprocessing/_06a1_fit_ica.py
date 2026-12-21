@@ -94,8 +94,12 @@ def run_ica(
                 f"ICA algorithm '{cfg.ica_algorithm}' may be less reliable."
             )
             logger.warning(**gen_log_kwargs(message=msg))
-        assert cfg.ica_l_freq == 1.0 # TODO: in warning umwandeln? damit 2 Hz für opticat
-        assert cfg.ica_h_freq == 100.0
+        if cfg.ica_l_freq != 1.0 or cfg.ica_h_freq != 100.0:
+            msg = (
+                "ICLabel was trained on data filtered between 1 and 100 Hz. "
+                f"ICA fitting is currently using a high-pass filter of {cfg.ica_l_freq} Hz and a low-pass filter of {cfg.ica_h_freq} Hz."
+            )
+            logger.warning(**gen_log_kwargs(message=msg))
         assert cfg.eeg_reference == "average"
 
     raw_fnames = [
