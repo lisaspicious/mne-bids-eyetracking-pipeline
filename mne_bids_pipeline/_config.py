@@ -2140,7 +2140,6 @@ Each component gets a probability distribution over all classes e.g.
 they meet any of the class thresholds of classes in `ica_icalabel_include`.
 """
 
-# NEU
 ica_jamica_params: dict[str, Any] | None = None
 """
 Parameters passed as `fit_params` to JAMICA. Only used if `ica_algorithm` is
