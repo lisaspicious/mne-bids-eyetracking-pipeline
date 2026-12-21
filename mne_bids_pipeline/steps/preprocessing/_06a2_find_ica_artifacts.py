@@ -284,8 +284,39 @@ def find_ica_artifacts(
             )
         del run, task
 
+    # Saccade/fixation variance-ratio criterion (Plöchl et al., 2012)
+    varratio_ics: list[int] = []
+    varratios = None
+    if cfg.ica_use_varratio:
+        raws = [mne.io.read_raw_fif(f, preload=True) for f in raw_fnames]
+        all_bads = sorted(set().union(*(r.info["bads"] for r in raws)))
+        for r in raws:
+            r.info["bads"] = all_bads  # concatenate_raws needs identical bads
+        raw = mne.concatenate_raws(raws)
+        del raws
+        _set_eeg_reference(raw, cfg=cfg, apply=cfg.ica_use_icalabel)  # match fit
+        varratios, n_sac, n_fix = _get_variance_ratio(
+            raw,
+            ica,
+            pre_s=cfg.ica_varratio_window[0],
+            post_s=cfg.ica_varratio_window[1],
+        )
+        del raw
+        if varratios is None:
+            msg = "No usable saccades/fixations found, skipping variance ratio."
+            logger.warning(**gen_log_kwargs(message=msg))
+        else:
+            thresh = cfg.ica_varratio_threshold
+            varratio_ics = np.flatnonzero(varratios > thresh).tolist()
+            msg = (
+                f"Variance ratio ({n_sac} saccades, {n_fix} fixations): "
+                f"ICs above {thresh}: {varratio_ics}"
+            )
+            logger.info(**gen_log_kwargs(message=msg))
+
     # Run MNE-ICALabel if requested.
-    exclude: list[int] = ecg_ics + eog_ics
+    exclude: list[int] = ecg_ics + eog_ics + varratio_ics
+
     if cfg.ica_use_icalabel:
         icalabel_ics, icalabel_df, icalabel_labels, icalabel_report = _run_icalabel(
             cfg=cfg,
@@ -343,6 +374,14 @@ def find_ica_artifacts(
             tsv_data.loc[row_idx, "status_description"] = (
                 "Auto-detected EOG artifact (MNE)"
             )
+    if cfg.ica_use_varratio:
+        for component in varratio_ics:
+            row_idx = tsv_data["component"] == component
+            tsv_data.loc[row_idx, "status"] = "bad"
+            tsv_data.loc[row_idx, "status_description"] = (
+                f"Auto-detected ocular artifact (saccade/fixation variance ratio "
+                f"{varratios[component]:.2f})"
+            )
 
     tsv_data.to_csv(out_files_components, sep="\t", index=False)
 
@@ -386,6 +425,15 @@ def find_ica_artifacts(
             tags=tags,
         )
 
+        if varratios is not None:
+            _add_report_varratio(
+                report=report,
+                varratios=varratios,
+                varratio_ics=varratio_ics,
+                threshold=cfg.ica_varratio_threshold,
+                tags=tags,
+            )
+
         if cfg.ica_use_icalabel:
             _add_report_icalabel(
                 report=report,
@@ -403,6 +451,78 @@ def find_ica_artifacts(
 
     assert len(in_files) == 0, in_files.keys()
     return _prep_out_files(exec_params=exec_params, out_files=out_files)
+
+
+def _get_segments(raw: mne.io.BaseRaw, kind: str) -> tuple[np.ndarray, np.ndarray]:
+    """Start samples and durations of all annotations ending with ``kind``."""
+    ann = raw.annotations
+    select = np.array([d.lower().endswith(kind) for d in ann.description], dtype=bool)
+    starts = raw.time_as_index(
+        ann.onset[select], use_rounding=True, origin=ann.orig_time
+    )
+    durations = np.round(ann.duration[select] * raw.info["sfreq"]).astype(int)
+    return starts, durations
+
+
+def _get_variance_ratio(
+    raw: mne.io.BaseRaw, ica: mne.preprocessing.ICA, *, pre_s: float, post_s: float
+) -> tuple[FloatArrayT | None, int, int]:
+    """var(saccade) / var(fixation) per IC (Plöchl et al., 2012)."""
+    sfreq = raw.info["sfreq"]
+    n_times = raw.n_times
+    pre = int(round(pre_s * sfreq))
+    post = int(round(post_s * sfreq))
+    sources = ica.get_sources(raw).get_data()  # (n_ICs, n_times)
+    # True where the sample is not inside a BAD annotation (e.g. BAD_blink)
+    good = ~np.isnan(raw.get_data(picks=[0], reject_by_annotation="NaN")[0])
+
+    # Saccades: window EXTENDED by pre/post
+    var_sac = []
+    for s, d in zip(*_get_segments(raw, "saccade")):
+        a = max(s - pre, 0)
+        b = min(s + d + post, n_times)
+        if b - a > 1 and good[a:b].all():
+            var_sac.append(sources[:, a:b].var(axis=1, ddof=1))
+
+    # Fixations: window SHORTENED by pre/post
+    var_fix = []
+    for s, d in zip(*_get_segments(raw, "fixation")):
+        a = s + post
+        b = s + d - pre
+        if a >= 0 and b <= n_times and b - a > 2 and good[a:b].all():
+            var_fix.append(sources[:, a:b].var(axis=1, ddof=1))
+
+    if not var_sac or not var_fix:
+        return None, len(var_sac), len(var_fix)
+    ratios = np.mean(var_sac, axis=0) / np.mean(var_fix, axis=0)
+    return ratios, len(var_sac), len(var_fix)
+
+
+def _add_report_varratio(
+    *,
+    report: mne.Report,
+    varratios: FloatArrayT,
+    varratio_ics: list[int],
+    threshold: float,
+    tags: tuple[str, ...],
+) -> None:
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(8, 3), layout="constrained")
+    colors = ["C3" if i in varratio_ics else "C0" for i in range(len(varratios))]
+    ax.bar(range(len(varratios)), varratios, color=colors)
+    ax.axhline(threshold, color="k", ls="--", label=f"threshold = {threshold}")
+    ax.set_yscale("log")
+    ax.set(xlabel="IC", ylabel="var(saccade) / var(fixation)")
+    ax.legend()
+    report.add_figure(
+        fig=fig,
+        title="ICA: saccade/fixation variance ratio",
+        caption=f"Flagged ICs: {varratio_ics}",
+        tags=tags,
+        replace=True,
+    )
+    plt.close(fig)
 
 
 _ICALABEL_CLASSES = [
@@ -605,6 +725,9 @@ def get_config(
         eeg_reference=get_eeg_reference(config),
         eeg_online_reference_channel=config.eeg_online_reference_channel,
         eog_channels=config.eog_channels,
+        ica_use_varratio=config.ica_use_varratio,
+        ica_varratio_threshold=config.ica_varratio_threshold,
+        ica_varratio_window=config.ica_varratio_window,
         processing="eyelink"
         if config.sync_eyelink
         else "filt"

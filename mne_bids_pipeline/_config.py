@@ -2209,6 +2209,29 @@ This avoids introducing artificial DC shifts into the ICA training data.
 It is recommended to keep this enabled.
 """
 
+ica_use_varratio: bool = False
+"""
+Whether to flag ocular ICs with the saccade/fixation variance-ratio criterion
+(Plöchl et al., 2012). For each IC, the mean source variance during saccades is
+divided by the mean source variance during fixations. ICs whose ratio exceeds
+[`ica_varratio_threshold`][mne_bids_pipeline._config.ica_varratio_threshold] are
+marked as bad. Requires eye-tracking saccade and fixation annotations, i.e.
+[`sync_eyelink`][mne_bids_pipeline._config.sync_eyelink] must be enabled.
+Segments overlapping `BAD` annotations (e.g. `BAD_blink`) are ignored.
+"""
+
+ica_varratio_threshold: float = 1.1
+"""
+ICs with var(saccade) / var(fixation) above this value are flagged as ocular.
+"""
+
+ica_varratio_window: tuple[float, float] = (0.01, 0.0)
+"""
+Time in seconds `(pre, post)` by which each saccade window is extended (and each
+fixation window shortened accordingly), to capture the saccadic spike potential
+before saccade onset.
+"""
+
 # noqa: E501
 
 # ### Amplitude-based artifact rejection

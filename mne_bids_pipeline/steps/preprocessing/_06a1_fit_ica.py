@@ -124,10 +124,19 @@ def run_ica(
 
     epochs = None
     sac_epochs_list = []
+    # Compute the union of bad channels across all runs/tasks upfront so that
+    # mne.concatenate_epochs() doesn't raise due to mismatched info['bads'].
+    run_bads = [mne.io.read_info(f)["bads"] for f in raw_fnames]
+    all_bads = sorted(set().union(*run_bads))
+    if any(sorted(bads) != all_bads for bads in run_bads):
+        msg = f"Bad channels differ across runs. Using union ({len(all_bads)})."
+        logger.info(**gen_log_kwargs(message=msg))
+    del run_bads
     for idx, ((run, task), raw_fname) in enumerate(zip(cfg.runs_tasks, raw_fnames)):
         msg = f"Processing raw data from {raw_fname.basename}"
         logger.info(**gen_log_kwargs(message=msg))
         raw = mne.io.read_raw_fif(raw_fname)
+        raw.info["bads"] = all_bads
 
         picks = raw.get_channel_types(unique=True)
         # if we have M/EEG data but only want to process EEG data, we need to remove
@@ -321,7 +330,7 @@ def run_ica(
     if cfg.ica_opticat:
         if not sac_epochs_list:
             raise RuntimeError(
-                f"ica_opticat=True, but no {cfg.ica_opticat_saccade_description} annotations" 
+                f"ica_opticat=True, but no {cfg.ica_opticat_saccade_description} annotations"
                 f" were found in any run."
                 f"Change'ica_opticat_saccade_description' according to your naming."
             )
