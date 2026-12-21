@@ -356,6 +356,14 @@ def run_ica(
             raise ImportError(
                 "ica_algorithm='jamica' requires the optional package `jamica`."
             ) from exc
+        from jamica.backend import HAS_JAX
+
+        if not HAS_JAX:
+            msg = (
+                "jamica is running without JAX (NumPy fallback), which is much "
+                "slower. Install it with: pip install 'jamica[jax]'"
+            )
+            logger.warning(**gen_log_kwargs(message=msg))
         fit_data = _as_raw(ica_fit_data, ch_types=cfg.ch_types)
         ica = fit_ica(
             fit_data,
