@@ -1955,7 +1955,7 @@ epochs created to find heart beats and ocular artifacts.
 """  # noqa: E501
 
 ica_algorithm: Literal[
-    "picard", "fastica", "extended_infomax", "picard-extended_infomax"
+    "picard", "fastica", "extended_infomax", "picard-extended_infomax", "jamica"
 ] = "picard"
 """
 The ICA algorithm to use. `"picard-extended_infomax"` operates `picard` such that the
@@ -2138,6 +2138,21 @@ class (like "brain", etc). You can set single values like
 Each component gets a probability distribution over all classes e.g.
 `[0.7, 0.1, 0.1, 0, 0, 0, 0]` (order as in the dict). Makes sure components are kept IF
 they meet any of the class thresholds of classes in `ica_icalabel_include`.
+"""
+
+ica_jamica_params: dict[str, Any] | None = None
+"""
+Parameters passed as `fit_params` to JAMICA. Only used if `ica_algorithm` is
+`"jamica"`. 
+If 'None', the JAMICA defaults will be used.
+
+???+ example "Example"
+    Enable AMICA's iterative rejection of samples with poor model fit:
+    ```python
+    ica_jamica_params = dict(
+        do_reject=True, rejsig=3.0, rejstart=2, rejint=3, numrej=5
+    )
+    ```
 """
 
 # TODO: check description of parameters, add examples or further info if necessary

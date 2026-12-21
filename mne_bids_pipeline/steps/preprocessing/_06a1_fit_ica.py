@@ -30,7 +30,7 @@ from mne_bids_pipeline._import_data import (
     make_epochs,
 )
 from mne_bids_pipeline._logging import gen_log_kwargs, logger
-from mne_bids_pipeline._opticat import make_saccade_epochs, opticat_augment
+from mne_bids_pipeline._opticat import make_saccade_epochs, opticat_augment, _as_raw
 from mne_bids_pipeline._parallel import get_parallel_backend, parallel_func
 from mne_bids_pipeline._reference import _set_eeg_reference
 from mne_bids_pipeline._reject import _get_reject
@@ -88,9 +88,18 @@ def run_ica(
     if cfg.ica_use_icalabel:
         # The ICALabel network was trained on extended-Infomax ICA decompositions fit
         # on data flltered between 1 and 100 Hz.
-        assert cfg.ica_algorithm in ["picard-extended_infomax", "extended_infomax"]
-        assert cfg.ica_l_freq == 1.0
-        assert cfg.ica_h_freq == 100.0
+        if cfg.ica_algorithm not in ["picard-extended_infomax", "extended_infomax"]:
+            msg = (
+                "ICLabel was trained on extended-Infomax decompositions. Labels for "
+                f"ICA algorithm '{cfg.ica_algorithm}' may be less reliable."
+            )
+            logger.warning(**gen_log_kwargs(message=msg))
+        if cfg.ica_l_freq != 1.0 or cfg.ica_h_freq != 100.0:
+            msg = (
+                "ICLabel was trained on data filtered between 1 and 100 Hz. "
+                f"ICA fitting is currently using a high-pass filter of {cfg.ica_l_freq} Hz and a low-pass filter of {cfg.ica_h_freq} Hz."
+            )
+            logger.warning(**gen_log_kwargs(message=msg))
         assert cfg.eeg_reference == "average"
 
     raw_fnames = [
@@ -348,28 +357,60 @@ def run_ica(
                 logger.info(**gen_log_kwargs(message=msg))
             del sac
 
-    algorithm = cfg.ica_algorithm
-    fit_params = None
+    # NEU
+    if cfg.ica_algorithm == "jamica":
+        try:
+            from jamica import fit_ica
+        except ImportError as exc:
+            raise ImportError(
+                "ica_algorithm='jamica' requires the optional package `jamica`."
+            ) from exc
+        from jamica.backend import HAS_JAX
 
-    if algorithm == "picard":
-        fit_params = dict(fastica_it=5)
-    elif algorithm == "picard-extended_infomax":
-        algorithm = "picard"
-        fit_params = dict(ortho=False, extended=True)
-    elif algorithm == "extended_infomax":
-        algorithm = "infomax"
-        fit_params = dict(extended=True)
+        if not HAS_JAX:
+            msg = (
+                "jamica is running without JAX (NumPy fallback), which is much "
+                "slower. Install it with: pip install 'jamica[jax]'"
+            )
+            logger.warning(**gen_log_kwargs(message=msg))
+        fit_data = _as_raw(ica_fit_data, ch_types=cfg.ch_types)
+        ica = fit_ica(
+            fit_data,
+            n_components=cfg.ica_n_components,
+            max_iter=cfg.ica_max_iterations,
+            random_state=cfg.random_state,
+            fit_params=cfg.ica_jamica_params,
+        )
+        res = getattr(ica, "amica_result_", None)
+        if res is not None:
+            msg = (
+                f"AMICA rejected {res.n_rejected_} samples "
+                f"({res.n_rejected_ / fit_data.n_times:.1%})."
+            )
+            logger.info(**gen_log_kwargs(message=msg))
+    else: 
+        algorithm = cfg.ica_algorithm
+        fit_params = None
 
-    ica = ICA(
-        method=algorithm,
-        random_state=cfg.random_state,
-        n_components=cfg.ica_n_components,
-        fit_params=fit_params,
-        max_iter=cfg.ica_max_iterations,
-    )
-    # TODO: Check whether `cfg.ch_types` is the best solution since it only
-    # includes eeg/meg channels not e.g. eog
-    ica.fit(ica_fit_data, picks=cfg.ch_types, decim=cfg.ica_decim)
+        if algorithm == "picard":
+            fit_params = dict(fastica_it=5)
+        elif algorithm == "picard-extended_infomax":
+            algorithm = "picard"
+            fit_params = dict(ortho=False, extended=True)
+        elif algorithm == "extended_infomax":
+            algorithm = "infomax"
+            fit_params = dict(extended=True)
+
+        ica = ICA(
+            method=algorithm,
+            random_state=cfg.random_state,
+            n_components=cfg.ica_n_components,
+            fit_params=fit_params,
+            max_iter=cfg.ica_max_iterations,
+        )
+        # TODO: Check whether `cfg.ch_types` is the best solution since it only 
+        # includes eeg/meg channels not e.g. eog
+        ica.fit(ica_fit_data, picks=cfg.ch_types, decim=cfg.ica_decim)
     explained_var = (
         ica.pca_explained_variance_[: ica.n_components_].sum()
         / ica.pca_explained_variance_.sum()
@@ -476,6 +517,7 @@ def get_config(
         ica_opticat_saccade_description=config.ica_opticat_saccade_description,
         ica_opticat_window=config.ica_opticat_window,
         ica_opticat_remove_epochmean=config.ica_opticat_remove_epochmean,
+        ica_jamica_params=config.ica_jamica_params,
     )
     return cfg
 

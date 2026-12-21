@@ -573,7 +573,8 @@ def _check_config(config: SimpleNamespace, config_path: PathLike | None) -> None
     if config.ica_use_icalabel:
         pre = "When using MNE-ICALabel, you must set"
         if config.ica_l_freq != 1.0 or config.ica_h_freq != 100.0:
-            raise ValueError(
+            # change to warning to allow opticat and recommended 2Hz filter to work with ICALabel
+            logger.warning(
                 f"{pre} ica_l_freq=1 and h_freq=100, "
                 f"but got: ica_l_freq={config.ica_l_freq} and "
                 f"ica_h_freq={config.ica_h_freq}"
@@ -584,9 +585,10 @@ def _check_config(config: SimpleNamespace, config_path: PathLike | None) -> None
                 f"eeg_reference={config.eeg_reference}"
             )
         if config.ica_algorithm not in ("picard-extended_infomax", "extended_infomax"):
-            raise ValueError(
-                f'{pre} ica_algorithm="picard-extended_infomax" or "extended_infomax", '
-                f"but got: ica_algorithm={repr(config.ica_algorithm)}"
+            # change to warning to allow jamica + icalabel to work
+            logger.warning(
+                "MNE-ICALabel was trained on extended-Infomax decompositions. Labels for "
+                f"ica_algorithm='{config.ica_algorithm}' may be less reliable."
             )
 
 

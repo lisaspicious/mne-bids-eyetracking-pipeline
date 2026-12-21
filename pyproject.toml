@@ -62,6 +62,11 @@ repository = "https://github.com/mne-tools/mne-bids-pipeline"
 [project.scripts]
 mne_bids_pipeline = "mne_bids_pipeline._main:main"
 
+[project.optional-dependencies]
+# AMICA via JAX for ica_algorithm="jamica"; without the [jax] extra, jamica
+# silently falls back to a much slower NumPy implementation
+jamica = ["jamica[jax] >= 0.4"]
+
 [dependency-groups]
 dev = [
   "Pygments",
