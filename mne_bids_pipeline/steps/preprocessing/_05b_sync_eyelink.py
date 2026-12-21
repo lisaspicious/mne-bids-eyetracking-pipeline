@@ -176,29 +176,25 @@ def _pair_closest(raw_onsets, et_onsets, *, max_diff):
     return raw_onsets[keep], et_onsets[idx][keep]
 
 
-def _mark_blinks_bad(raw, *, pre, post):
-    """Add BAD_blink annotations around eye-tracking blinks.
+def _remove_blink_saccades(raw, *, pre, post):
+    """Delete ET saccade annotations that touch a blink (blink-related saccades).
 
-    Each blink is extended by ``pre``/``post`` seconds. Saccades that overlap
-    this window (blink-related saccades of the eye-tracker's event detector)
-    are included, again extended by ``post``. Returns the number of blinks.
+    A saccade counts as blink-related if it overlaps the blink extended by
+    ``pre``/``post`` seconds. Blink annotations and the data are kept.
+    Returns the number of removed saccades.
     """
     ann = raw.annotations
     desc = np.array([str(d).lower() for d in ann.description], dtype=str)
     blink = np.char.endswith(desc, "blink")
     sacc = np.char.endswith(desc, "saccade")
-    starts = ann.onset[blink] - pre
-    ends = ann.onset[blink] + ann.duration[blink] + post
-    sac_on = ann.onset[sacc]
-    sac_off = sac_on + ann.duration[sacc]
-    for i in range(len(starts)):
-        touch = (sac_on <= ends[i]) & (sac_off >= starts[i])
-        if touch.any():
-            starts[i] = min(starts[i], sac_on[touch].min())
-            ends[i] = max(ends[i], sac_off[touch].max() + post)
-    if len(starts):
-        raw.annotations.append(starts, ends - starts, ["BAD_blink"] * len(starts))
-    return len(starts)
+    b_on = ann.onset[blink] - pre
+    b_off = ann.onset[blink] + ann.duration[blink] + post
+    s_on = ann.onset[sacc]
+    s_off = s_on + ann.duration[sacc]
+    touch = (s_on[:, None] <= b_off[None, :]) & (s_off[:, None] >= b_on[None, :])
+    drop = np.flatnonzero(sacc)[touch.any(axis=1)]
+    raw.annotations.delete(drop)
+    return len(drop)
 
 
 def _check_HEOG_ET_vars(cfg):
@@ -676,10 +672,10 @@ def sync_eyelink(
         )
     )
     if cfg.remove_blink_saccades:
-        n_blinks = _mark_blinks_bad(
+        n_sacc = _remove_blink_saccades(
             raw, pre=cfg.blink_buffer[0], post=cfg.blink_buffer[1]
         )
-        msg = f"Marked {n_blinks} eye-tracking blinks (incl. buffer) as BAD_blink."
+        msg = f"Removed {n_sacc} blink-related saccades from the eye-tracking events."
         logger.info(**gen_log_kwargs(message=msg))
 
     # the following code requires mne 1.11 - but there is a bug in reading eyelink-asc files so we can't use it

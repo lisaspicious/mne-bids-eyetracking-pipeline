@@ -1550,11 +1550,12 @@ range are not used (only with `sync_et_latency_estimate="apply"`).
 
 remove_blink_saccades: bool = False
 """
-Mark eye-tracking blinks as bad (`BAD_blink` annotations), so that they are
-excluded from ICA fitting, epoching and other steps that reject by annotation.
-Each blink is extended by `blink_buffer`; saccades overlapping this window
-(blink-related saccades of the eye-tracker's event detector) are included.
-Requires `sync_eyelink`.
+Remove blink-related saccades from the eye-tracking events. Eye trackers
+usually report one or two spurious saccades around each blink (lid closure and
+reopening). Saccade annotations that overlap a blink, extended by
+`blink_buffer`, are deleted, so they are not treated as real saccades
+(e.g. by OptiCAT, the variance-ratio criterion or later analyses). The blink
+annotations and the data are kept. Requires `sync_eyelink`.
 
 ???+ example "Example"
     ```python
@@ -1564,8 +1565,8 @@ Requires `sync_eyelink`.
 
 blink_buffer: tuple[float, float] = (0.05, 0.1)
 """
-Time (in seconds) added before and after each blink (and after included
-saccades) when `remove_blink_saccades` is enabled.
+Time (in seconds) added before and after each blink when looking for
+blink-related saccades (see `remove_blink_saccades`).
 """
 
 et_has_run: bool = False
